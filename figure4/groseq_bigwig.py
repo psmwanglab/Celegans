@@ -1,0 +1,154 @@
+#!/nfs/home/pmaharj1/software/conda_env/cutadaptenv/envs/project/bin/python
+"""
+groseq_bigwig.py
+================
+Makes strand-specific GRO-seq (global run-on sequencing) signal tracks (bigWig) for
+the genome browser (IGV / UCSC), from the BAM made by groseq_process.sh.
+
+What it does
+------------
+1. Takes the 5' END of every uniquely mapped read (MAPQ >= MIN_MAPQ) on chrI-V + X,
+   the same way groseq_counts.py counts reads (= position of engaged Pol II).
+2. Counts 5' ends per strand in bins of --bin bp.
+3. Optional strand check (--genes): GRO-seq reads should mostly be SENSE to genes.
+   If most are antisense, the library is reverse-stranded and the strands are swapped
+   (same rule as groseq_counts.py).
+4. Normalizes to CPM (counts per million nuclear reads; chrM / unplaced reads are
+   not counted, so they cannot distort the scale).
+5. Writes two bigWigs:
+       <out>_plus.bw    transcription on the + strand (positive values)
+       <out>_minus.bw   transcription on the - strand (NEGATIVE values, so the two
+                        strands sit above / below zero when overlaid, as in GRO-seq
+                        browser figures, e.g. Core et al. 2008 Science)
+
+Inputs : one indexed BAM (groseq_process.sh: groseq/bam/<sample>.bam + .bai)
+Outputs: <out>_plus.bw, <out>_minus.bw
+Needs  : pysam, pyBigWig, numpy (all in the 'project' conda env)
+
+Usage
+-----
+    python groseq_bigwig.py --bam groseq/bam/SRR639126.bam --out groseq/bigwig/SRR639126 \
+        --genes misc_files/ce11genes.sorted.bed --bin 10
+"""
+
+import argparse
+import os
+
+import numpy as np
+import pandas as pd
+import pysam
+import pyBigWig
+
+NUCLEAR = ["chrI", "chrII", "chrIII", "chrIV", "chrV", "chrX"]
+MIN_MAPQ = 10        # bowtie2: MAPQ >= 10 ~ uniquely placed reads (same as groseq_counts.py)
+
+
+def count_5prime_ends(bam_path, bin_bp):
+    """
+    One pass over the BAM. Returns {chrom: (plus_bins, minus_bins)}, chrom lengths,
+    and the number of reads used. Each read adds 1 to the bin holding its 5' end:
+    + strand read -> leftmost base; - strand read -> rightmost base.
+    """
+    bins, lengths, total = {}, {}, 0
+    with pysam.AlignmentFile(bam_path, "rb") as bam:
+        assert bam.has_index(), f"{bam_path} has no index (run: samtools index {bam_path})"
+        missing = [c for c in NUCLEAR if c not in bam.references]
+        assert not missing, f"BAM lacks {missing} — is it aligned to ce11?"
+        for c in NUCLEAR:
+            L = bam.get_reference_length(c)
+            n_bins = L // bin_bp + 1
+            plus = np.zeros(n_bins, dtype=np.int64)
+            minus = np.zeros(n_bins, dtype=np.int64)
+            for r in bam.fetch(c):
+                if (r.is_unmapped or r.is_secondary or r.is_supplementary or
+                        r.mapping_quality < MIN_MAPQ):
+                    continue
+                if r.is_reverse:
+                    minus[(r.reference_end - 1) // bin_bp] += 1
+                else:
+                    plus[r.reference_start // bin_bp] += 1
+            bins[c] = (plus, minus)
+            lengths[c] = L
+            total += int(plus.sum() + minus.sum())
+            print(f"    {c}: {L:,d} bp | + {plus.sum():,d} | - {minus.sum():,d} reads")
+    # --- Validation: there must be reads to normalize by
+    assert total > 0, f"No usable reads (MAPQ >= {MIN_MAPQ}) in {bam_path}"
+    return bins, lengths, total
+
+
+def sense_fraction(bins, genes_bed, bin_bp):
+    """Fraction of read 5' ends inside genes that are on the gene's strand."""
+    g = pd.read_csv(genes_bed, sep="\t", header=None, usecols=range(6),
+                    names=["chrom", "start", "end", "gene", "score", "strand"])
+    g = g[g["chrom"].isin(NUCLEAR) & g["strand"].isin(["+", "-"])]
+    assert len(g) > 0, f"No usable genes (chrI-V/X, strand +/-) in {genes_bed}"
+    sense = anti = 0
+    for c, sub in g.groupby("chrom"):
+        plus, minus = bins[c]
+        cp = np.concatenate([[0], np.cumsum(plus)])     # prefix sums -> fast range sums
+        cm = np.concatenate([[0], np.cumsum(minus)])
+        s, e = sub["start"].to_numpy() // bin_bp, sub["end"].to_numpy() // bin_bp + 1
+        p, m = cp[e] - cp[s], cm[e] - cm[s]
+        on_plus = (sub["strand"] == "+").to_numpy()
+        sense += int(np.where(on_plus, p, m).sum())
+        anti += int(np.where(on_plus, m, p).sum())
+    return sense / max(sense + anti, 1), sense + anti
+
+
+def write_bigwig(path, lengths, bins, which, scale, sign, bin_bp):
+    """Write one strand (which = 0 plus, 1 minus) as CPM; empty bins are skipped."""
+    bw = pyBigWig.open(path, "w")
+    bw.addHeader([(c, lengths[c]) for c in NUCLEAR])     # header order = chrom order below
+    for c in NUCLEAR:
+        counts = bins[c][which]
+        idx = np.nonzero(counts)[0]                       # only bins with reads
+        if len(idx) == 0:
+            continue
+        starts = idx * bin_bp
+        ends = np.minimum(starts + bin_bp, lengths[c])    # last bin stops at chrom end
+        vals = sign * counts[idx] * scale
+        bw.addEntries([c] * len(idx), starts.tolist(), ends=ends.tolist(),
+                      values=vals.astype(float).tolist())
+    bw.close()
+    # --- Validation: file opens and holds data
+    chk = pyBigWig.open(path)
+    s = chk.header()
+    chk.close()
+    assert s["nBasesCovered"] > 0, f"{path} is empty"
+    print(f"    Saved: {path} | bases covered {s['nBasesCovered']:,d}")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="GRO-seq BAM -> strand-specific CPM bigWigs")
+    ap.add_argument("--bam", required=True, help="indexed GRO-seq BAM")
+    ap.add_argument("--out", required=True, help="output prefix, e.g. OUTDIR/SRR639126")
+    ap.add_argument("--bin", type=int, default=10, help="bin size in bp (default 10)")
+    ap.add_argument("--genes", default=None,
+                    help="gene BED6 for the strand check (recommended)")
+    a = ap.parse_args()
+    assert os.path.exists(a.bam), f"BAM not found: {a.bam}"
+    assert 1 <= a.bin <= 1000, "--bin should be 1-1000 bp"
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+
+    print(f"[1] Counting read 5' ends (MAPQ >= {MIN_MAPQ}, {a.bin} bp bins): {a.bam}")
+    bins, lengths, total = count_5prime_ends(a.bam, a.bin)
+    print(f"    nuclear reads used: {total:,d}")
+
+    print("[2] Strand check")
+    if a.genes:
+        frac, n = sense_fraction(bins, a.genes, a.bin)
+        print(f"    reads inside genes: {n:,d} | sense fraction {frac:.2f}")
+        if frac < 0.5:
+            # reverse-stranded library: read strand is opposite to the RNA strand
+            print("    -> library looks reverse-stranded: swapping + and - strands")
+            bins = {c: (m, p) for c, (p, m) in bins.items()}
+        elif frac < 0.7:
+            print("    WARNING: weak strandedness (sense < 70%) — check the tracks in IGV")
+    else:
+        print("    skipped (no --genes): + track = reads on the + strand")
+
+    scale = 1e6 / total                       # counts -> CPM
+    print(f"[3] Writing bigWigs (CPM: 1 read = {scale:.4f})")
+    write_bigwig(f"{a.out}_plus.bw", lengths, bins, 0, scale, +1, a.bin)
+    write_bigwig(f"{a.out}_minus.bw", lengths, bins, 1, scale, -1, a.bin)
+    print("Done.")
