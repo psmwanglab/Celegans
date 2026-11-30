@@ -64,9 +64,12 @@ else
         | gzip > "$TABLE"
 fi
 # --- Validation: table is not empty; show the first lines and the size
-[[ $(zcat "$TABLE" | head -1 | wc -l) -eq 1 ]] || { echo "ERROR: $TABLE is empty" >&2; exit 1; }
-echo "[Check] $(zcat "$TABLE" | wc -l) SNPs in the table; first lines:" >&2
-zcat "$TABLE" | head -3 >&2
+# NOTE: 'zcat | head' stops zcat early (SIGPIPE); with 'set -o pipefail' that would end
+# the job silently, so these preview pipes are wrapped in '|| true'.
+N_SNPS=$(zcat "$TABLE" | wc -l)
+[[ "$N_SNPS" -gt 0 ]] || { echo "ERROR: $TABLE is empty" >&2; exit 1; }
+echo "[Check] $N_SNPS SNPs in the table; first lines:" >&2
+{ zcat "$TABLE" | head -3 >&2; } || true
 
 # ---------- 2. windows: segregating sites and pi ----------
 echo "[2] snp_diversity.py ($(date +%H:%M))" >&2
