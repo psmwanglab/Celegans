@@ -17,7 +17,11 @@ Outputs : <out>_profile.png/.svg/.tsv  2 x 2 metaplots (rows: untreated, RNase H
                                        so the all-groups plot is not overwritten. The .tsv
                                        always holds every group.
           <out>_heatmap.png/.svg       untreated TSS and TES, genes sorted by transcription
-                                       (highest at top), each row = mean of 50 genes
+                                       (highest at top), each row = mean of 50 genes.
+                                       --groups also picks the heatmap genes
+                                       (--groups Q4 -> <out>_heatmap_Q4.png = Q4 genes only);
+                                       --block N = genes per row (1 = one row per gene;
+                                       a non-default N adds _b<N>, e.g. _heatmap_Q4_b1.png)
           <out>_spearman.tsv           per-gene signal (TSS / TES +/- 1 kb) vs transcription
 Layout follows Sanz et al. 2016 (Mol Cell), where DRIP signal is shown for genes
 binned by nascent transcription.
@@ -34,6 +38,7 @@ Step 3. Submit the job from the figure4 folder (the wrapper fills in all paths):
           sbatch plot_all_genes_expression.sh                     # all groups: silent, Q1-Q4
           sbatch plot_all_genes_expression.sh --groups Q4         # only the most transcribed quartile
           sbatch plot_all_genes_expression.sh --groups silent,Q4  # any subset, comma-separated
+          sbatch plot_all_genes_expression.sh --groups Q4 --block 1  # Q4 heatmap, one row per gene
         Or run Python directly (e.g. for a test):
           python plot_all_genes_expression.py --untreated U.bam --treated T.bam \
               --mask mask.bed --genes genes_opt.tsv --out OUTDIR/prefix --groups Q4
@@ -134,9 +139,13 @@ if __name__ == "__main__":
     ap.add_argument("--groups", default="all",
                     help="GRO-seq groups drawn in the metaplots, comma-separated from "
                          "silent,Q1,Q2,Q3,Q4 (case-insensitive), e.g. 'Q4' or 'silent,Q4'; "
-                         "default 'all'. Only the _profile plots change: the _profile.tsv, "
-                         "heatmap and Spearman table always use every gene.")
+                         "default 'all'. Applies to the _profile plots AND the heatmap; "
+                         "the _profile.tsv and Spearman table always use every gene.")
+    ap.add_argument("--block", type=int, default=50,
+                    help="heatmap: genes averaged per row (default 50; 1 = one row per gene)")
     a = ap.parse_args()
+    # --- Validation: at least one gene per heatmap row
+    assert a.block >= 1, f"--block {a.block}: must be >= 1 (genes per heatmap row)"
 
     # ---- --groups: which GRO-seq groups to DRAW in the profile figure -------------------
     # Turns what you typed into two things:
@@ -240,33 +249,52 @@ if __name__ == "__main__":
     print(f"    saved {a.out}_profile{tag}.png/.svg and {a.out}_profile.tsv")
 
     # [5] heatmaps (untreated): rows sorted by transcription, highest at top; silent at bottom
+    #     WHICH genes : the groups chosen with --groups (default all; --groups Q4 = Q4 only)
+    #     ROW SIZE    : --block genes averaged per row (default 50; 1 = one row per gene)
     print("[5] heatmaps")
-    order = np.argsort(-g.gro_per_kb.where(expressed, -1).to_numpy(), kind="stable")
-    BLOCK = 50                                                  # genes averaged per heatmap row
+    in_hm = g.group.isin(show).to_numpy()                       # True = gene is in the heatmap
+    idx = np.flatnonzero(in_hm)                                 # row numbers of those genes in g
+    # sort key = GRO-seq reads per kb; silent genes get -1, so they sort below every expressed gene
+    key = g.gro_per_kb.where(expressed, -1).to_numpy()[idx]
+    order = idx[np.argsort(-key, kind="stable")]                # highest transcription first
+    BLOCK = a.block                                             # genes averaged per heatmap row
+    n_rows = len(order) // BLOCK
+    # --- Validation: enough genes for at least one row; report what is left out
+    assert n_rows >= 1, f"heatmap: only {len(order)} genes in {show}, fewer than --block {BLOCK}"
+    print(f"    heatmap genes: {len(order):,d} ({', '.join(show)}) -> {n_rows:,d} rows of {BLOCK} "
+          f"gene(s); {len(order) - n_rows * BLOCK} lowest-ranked gene(s) left out to fill whole rows")
     def blocks(X):
         n = len(X) // BLOCK * BLOCK
         return np.log2(np.clip(np.nanmean(X[:n].reshape(-1, BLOCK, X.shape[1]), axis=1), 1e-3, None))
     fig, axes = plt.subplots(1, 2, figsize=(10, 9))
     cmap = plt.get_cmap("Reds").copy()
     cmap.set_bad("#d9d9d9")                                    # masked / no data
-    n_expr = int(expressed.sum())
+    n_expr = int((expressed.to_numpy() & in_hm).sum())          # expressed genes in the heatmap
+    draw_line = 0 < n_expr < len(order)          # line only when silent AND expressed genes are shown
     for ax, anc in zip(axes, ("TSS", "TES")):
         H = blocks(M[("untreated", anc)][order])
         im = ax.imshow(H, aspect="auto", cmap=cmap, vmin=0, vmax=2, interpolation="nearest",
                        extent=[-FLANK, FLANK, len(H) * BLOCK, 0])
         ax.axvline(0, color="black", lw=0.6, ls=":")
-        ax.axhline(n_expr, color="black", lw=0.8)                 # expressed above, silent below
+        if draw_line:
+            ax.axhline(n_expr, color="black", lw=0.8)             # expressed above, silent below
         ax.set_xticks(ticks)
         ax.set_xticklabels([t.format(anc) for t in labels])
         ax.set_xlabel(f"Distance from {anc} (bp, strand-aware)")
         ax.set_title(f"Untreated, centred on {anc}")
-    axes[0].set_ylabel(f"Genes sorted by GRO-seq level, {BLOCK} genes per row\n"
-                       f"(highest at top; below line = silent, n={len(g) - n_expr:,d})")
+    who = "Genes" if not tag else f"{'+'.join(show)} genes (n={len(order):,d})"
+    per_row = "1 gene per row" if BLOCK == 1 else f"{BLOCK} genes per row"
+    axes[0].set_ylabel(f"{who} sorted by GRO-seq level, {per_row}\n(highest at top"
+                       + (f"; below line = silent, n={len(order) - n_expr:,d})" if draw_line else ")"))
     fig.colorbar(im, ax=axes, shrink=0.6, label="R-loop signal, log2(fold over genome background)")
+    if tag:                         # subset of groups: say which, once, above both panels
+        fig.suptitle(f"GRO-seq groups shown: {', '.join(show)}", y=0.95)
     for ext in ("png", "svg"):
-        fig.savefig(f"{a.out}_heatmap.{ext}", dpi=300, bbox_inches="tight")
+        # file name: same tag as the profile (e.g. _Q4), plus _b<N> when --block is not 50
+        hm_tag = tag + ("" if BLOCK == 50 else f"_b{BLOCK}")
+        fig.savefig(f"{a.out}_heatmap{hm_tag}.{ext}", dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"    saved {a.out}_heatmap.png/.svg")
+    print(f"    saved {a.out}_heatmap{hm_tag}.png/.svg")
 
     # [6] statistics: per gene mean signal in +/- 1 kb vs transcription (expressed genes)
     print("[6] Spearman correlation, signal at TSS / TES +/- 1 kb vs GRO-seq reads per kb (expressed genes)")
