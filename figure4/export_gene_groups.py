@@ -47,6 +47,9 @@ import subprocess
 import numpy as np
 import pandas as pd
 
+# Default bedToBigBed (UCSC tool) location, used if it is not on PATH
+BEDTOBIGBED_DEFAULT = "/nfs/home/pmaharj1/UTK0146/Prabal/bin/bedToBigBed"
+
 # ---- settings: MUST match plot_all_genes_expression.py ----
 CHROMS = ["chrI", "chrII", "chrIII", "chrIV", "chrV", "chrX"]
 MIN_READS = 10                      # fewer GRO-seq reads in the gene = silent
@@ -122,7 +125,7 @@ if __name__ == "__main__":
     ap.add_argument("--chrom-sizes", default=None,
                     help="chrom.sizes of ce11 (needed for bigBed and the chromosome-end check)")
     ap.add_argument("--bedtobigbed", default=None,
-                    help="path to UCSC bedToBigBed (default: found on PATH)")
+                    help="path to UCSC bedToBigBed (default: on PATH, else " + BEDTOBIGBED_DEFAULT + ")")
     ap.add_argument("--no-bigbed", action="store_true", help="write BED files only")
     a = ap.parse_args()
 
@@ -133,12 +136,14 @@ if __name__ == "__main__":
         sizes = read_chrom_sizes(a.chrom_sizes)
     if not a.no_bigbed:
         assert sizes, "bigBed needs --chrom-sizes (or use --no-bigbed for BED only)"
-        tool = a.bedtobigbed or shutil.which("bedToBigBed")
+        # Order: --bedtobigbed, then PATH, then the lab copy in BEDTOBIGBED_DEFAULT
+        tool = a.bedtobigbed or shutil.which("bedToBigBed") or BEDTOBIGBED_DEFAULT
         assert tool and os.access(tool, os.X_OK), (
-            "bedToBigBed not found. Get it once on a login node:\n"
-            "  mkdir -p ~/software/ucsc && wget -O ~/software/ucsc/bedToBigBed "
+            f"bedToBigBed not found or not executable: {tool}\n"
+            f"Get it once on a login node:\n"
+            f"  wget -O {BEDTOBIGBED_DEFAULT} "
             "https://hgdownload.soe.ucsc.edu/admin/exe/linux.x86_64/bedToBigBed && "
-            "chmod +x ~/software/ucsc/bedToBigBed\n"
+            f"chmod +x {BEDTOBIGBED_DEFAULT}\n"
             "then rerun (or use --no-bigbed for BED files only)")
     print(f"[0] bigBed: {'off (--no-bigbed)' if a.no_bigbed else tool}")
     show = parse_groups(a.groups)

@@ -43,9 +43,9 @@ SCRIPT=$CE/analysis_script/newscripts/figure4/export_gene_groups.py
 GENES=$CE/analysis_output/optimised_genes/celegans_embryo_genes_opt.tsv   # optimise_genes.sh output
 OUT=$CE/analysis_output/allgenes_expression/celegans_embryo_gro            # output prefix
 CHROM_SIZES=/nfs/home/pmaharj1/UTK0146/Prabal/genome/C.elegans/ce11.chrom.size
-# bedToBigBed: same places as the other figure4 scripts (optimise_genes.sh, signal_filter.sh)
-UCSC=$HOME/software/ucsc
-export PATH="$UCSC:/nfs/home/pmaharj1/software/bin:$PATH"
+# bedToBigBed: same folder as the other figure4 scripts (optimise_genes.sh, signal_filter.sh)
+UCSC=/nfs/home/pmaharj1/UTK0146/Prabal/bin
+export PATH="$UCSC:$PATH"
 
 # ---------- checks before running ----------
 [[ -x "$PYTHON" ]] || { echo "ERROR: python not found: $PYTHON" >&2; exit 1; }
@@ -63,7 +63,7 @@ if [[ ${#BB_ARGS[@]} -eq 0 ]] && ! command -v bedToBigBed >/dev/null; then
 fi
 
 "$PYTHON" "$SCRIPT" --genes "$GENES" --out "$OUT" --groups "$SHOW_GROUPS" \
-    --chrom-sizes "$CHROM_SIZES" ${BB_ARGS[@]+"${BB_ARGS[@]}"}
+    --chrom-sizes "$CHROM_SIZES" --bedtobigbed "$UCSC/bedToBigBed" ${BB_ARGS[@]+"${BB_ARGS[@]}"}
 
 # --- Validation: the all-genes table was written
 [[ -s "${OUT}_genes.tsv" ]] || { echo "ERROR: ${OUT}_genes.tsv not written" >&2; exit 1; }
