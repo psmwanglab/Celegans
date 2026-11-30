@@ -27,7 +27,7 @@ JANES=$CE/misc_files/elife-37344-fig2-data1-v2.txt
 GROSEQ=$CE/groseq/bam/SRR639126.bam
 OUT=$CE/analysis_output/optimised_genes/celegans_embryo_genes_opt
 CHROM_SIZES=/nfs/home/pmaharj1/UTK0146/Prabal/genome/C.elegans/ce11.chrom.size
-UCSC=$HOME/software/ucsc            # bedToBigBed is downloaded here if missing
+UCSC=/nfs/home/pmaharj1/UTK0146/Prabal/bin   # folder with bedToBigBed (downloaded here if missing)
 
 # conda env bin/ first on PATH so samtools is found (same setup as the other wrappers)
 module load anaconda3/

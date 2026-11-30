@@ -60,10 +60,10 @@ GENOME=/nfs/home/pmaharj1/UTK0146/Prabal/genome/C.elegans/ce11.chrom.size
 OUTDIR=/nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans/analysis_output/misfiles
 # UCSC bedToBigBed program (needed for the .bb file). No conda needed — download
 # the ready-made program ONCE on the login node (compute nodes may lack internet):
-#   mkdir -p /nfs/home/pmaharj1/software/bin && cd /nfs/home/pmaharj1/software/bin
+#   mkdir -p /nfs/home/pmaharj1/UTK0146/Prabal/bin && cd /nfs/home/pmaharj1/UTK0146/Prabal/bin
 #   wget https://hgdownload.soe.ucsc.edu/admin/exe/linux.x86_64/bedToBigBed
 #   chmod +x bedToBigBed && ./bedToBigBed 2>&1 | head -2     # prints usage = works
-BEDTOBIGBED=/nfs/home/pmaharj1/software/bin/bedToBigBed
+BEDTOBIGBED=/nfs/home/pmaharj1/UTK0146/Prabal/bin/bedToBigBed
 
 # ---- Sample files: EDIT THESE to point at the BAMs you want ----
 # RNase H-treated library (used to find the artifact regions)
