@@ -9,12 +9,19 @@ What it does
 ------------
 1. Takes the 5' END of every uniquely mapped read (MAPQ >= MIN_MAPQ) on chrI-V + X,
    the same way groseq_counts.py counts reads (= position of engaged Pol II).
-2. Counts 5' ends per strand in bins of --bin bp.
+2. Counts 5' ends per strand in bins of --bin bp (default 50 bp: wide enough that a
+   transcribed gene gives a solid track, narrow enough to see promoter peaks).
 3. Optional strand check (--genes): GRO-seq reads should mostly be SENSE to genes.
    If most are antisense, the library is reverse-stranded and the strands are swapped
    (same rule as groseq_counts.py).
-4. Normalizes to CPM (counts per million nuclear reads; chrM / unplaced reads are
-   not counted, so they cannot distort the scale).
+4. Normalizes to RPKM (reads per kilobase per million nuclear reads), the same unit
+   as groseq_counts.py:
+       value = reads in bin / (bin size in kb) / (nuclear reads in millions)
+   Why RPKM and not CPM per bin: CPM in a small bin is tiny (1 read in 10 M = 0.1),
+   so the track looks flat on a 0-100 browser scale. RPKM is a read DENSITY, so it
+   does not depend on the bin size, and transcribed genes typically fall around
+   1-100 -> the tracks read well on a fixed 0-100 scale.
+   chrM / unplaced reads are not counted, so they cannot distort the scale.
 5. Writes two bigWigs, both with POSITIVE values (so any 0-to-N browser scale shows
    them; the strand is told apart by name and colour):
        <out>_plus.bw    transcription on the + strand
@@ -23,8 +30,8 @@ What it does
    above / below zero when overlaid, as in Core et al. 2008 Science); then the
    browser scale must include negative numbers.
 6. Writes <out>_tracks.txt: ready-to-paste UCSC custom-track lines with display
-   settings that make the signal visible (auto-scale, 'maximum' windowing so peaks are
-   not averaged away when zoomed out, light smoothing, blue + / red - colours).
+   settings that make the signal visible (fixed 0-100 scale, 'maximum' windowing so
+   peaks are not averaged away when zoomed out, light smoothing, blue + / red - colours).
 
 Inputs : one indexed BAM (groseq_process.sh: groseq/bam/<sample>.bam + .bai)
 Outputs: <out>_plus.bw, <out>_minus.bw, <out>_tracks.txt
@@ -101,7 +108,7 @@ def sense_fraction(bins, genes_bed, bin_bp):
 
 
 def write_bigwig(path, lengths, bins, which, scale, sign, bin_bp):
-    """Write one strand (which = 0 plus, 1 minus) as CPM; empty bins are skipped."""
+    """Write one strand (which = 0 plus, 1 minus) as RPKM; empty bins are skipped."""
     bw = pyBigWig.open(path, "w")
     bw.addHeader([(c, lengths[c]) for c in NUCLEAR])     # header order = chrom order below
     for c in NUCLEAR:
@@ -126,19 +133,20 @@ def write_bigwig(path, lengths, bins, which, scale, sign, bin_bp):
 def write_track_lines(path, name, url_base, minus_negative):
     """
     UCSC custom-track lines for the two bigWigs. Settings chosen so the signal shows:
-      autoScale=on              y-axis fits the data in view (CPM values are small)
+      viewLimits=0:100          fixed scale, so samples / regions are comparable
       windowingFunction         'maximum' keeps peaks when many bins share one pixel
                                 ('minimum' for a negative - strand, whose peaks are < 0)
-      smoothingWindow=2         light smoothing of the 10 bp bins
+      smoothingWindow=2         light smoothing of neighbouring bins
     """
     url = url_base.rstrip("/") + "/"
     minus_win = "minimum" if minus_negative else "maximum"
+    minus_lim = "-100:0" if minus_negative else "0:100"
     lines = [
-        f'track type=bigWig name="{name}_plus" description="GRO-seq {name} + strand (CPM)" '
-        f'color=0,0,255 autoScale=on alwaysZero=on windowingFunction=maximum '
+        f'track type=bigWig name="{name}_plus" description="GRO-seq {name} + strand (RPKM)" '
+        f'color=0,0,255 autoScale=off viewLimits=0:100 windowingFunction=maximum '
         f'smoothingWindow=2 visibility=full bigDataUrl={url}{name}_plus.bw',
-        f'track type=bigWig name="{name}_minus" description="GRO-seq {name} - strand (CPM)" '
-        f'color=255,0,0 autoScale=on alwaysZero=on windowingFunction={minus_win} '
+        f'track type=bigWig name="{name}_minus" description="GRO-seq {name} - strand (RPKM)" '
+        f'color=255,0,0 autoScale=off viewLimits={minus_lim} windowingFunction={minus_win} '
         f'smoothingWindow=2 visibility=full bigDataUrl={url}{name}_minus.bw',
     ]
     with open(path, "w") as fh:
@@ -147,10 +155,10 @@ def write_track_lines(path, name, url_base, minus_negative):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="GRO-seq BAM -> strand-specific CPM bigWigs")
+    ap = argparse.ArgumentParser(description="GRO-seq BAM -> strand-specific RPKM bigWigs")
     ap.add_argument("--bam", required=True, help="indexed GRO-seq BAM")
     ap.add_argument("--out", required=True, help="output prefix, e.g. OUTDIR/SRR639126")
-    ap.add_argument("--bin", type=int, default=10, help="bin size in bp (default 10)")
+    ap.add_argument("--bin", type=int, default=50, help="bin size in bp (default 50)")
     ap.add_argument("--genes", default=None,
                     help="gene BED6 for the strand check (recommended)")
     ap.add_argument("--negative-minus", action="store_true",
@@ -179,13 +187,22 @@ if __name__ == "__main__":
     else:
         print("    skipped (no --genes): + track = reads on the + strand")
 
-    scale = 1e6 / total                       # counts -> CPM
-    print(f"[3] Writing bigWigs (CPM: 1 read = {scale:.4f})")
+    # counts -> RPKM: divide by million nuclear reads AND by bin size in kb
+    scale = (1e6 / total) * (1000 / a.bin)
+    print(f"[3] Writing bigWigs (RPKM: 1 read in a bin = {scale:.3f})")
     # --- Checkpoint: typical signal height, to choose a browser scale by hand
     nz = np.concatenate([np.concatenate([p[p > 0], m[m > 0]]) for p, m in bins.values()])
     q50, q99 = np.percentile(nz, [50, 99]) * scale
-    print(f"    non-empty bins: median {q50:.3f} CPM | 99th percentile {q99:.3f} CPM "
-          f"(a fixed browser range of 0 to ~{q99:.1f} shows most peaks)")
+    print(f"    non-empty bins: median {q50:.2f} RPKM | 99th percentile {q99:.2f} RPKM")
+    # --- Validation: warn if the data will not read well on a 0-100 scale
+    if q99 < 5:
+        print("    WARNING: most bins < 5 RPKM -> faint on 0-100. Shallow library? "
+              "Try a bigger --bin (e.g. 200) or a lower browser limit.")
+    elif q50 > 100:
+        print("    WARNING: typical bins > 100 RPKM -> clipped on 0-100. Try a smaller "
+              "--bin or a higher browser limit.")
+    else:
+        print("    OK: values suit a 0-100 browser scale")
     minus_sign = -1 if a.negative_minus else +1
     write_bigwig(f"{a.out}_plus.bw", lengths, bins, 0, scale, +1, a.bin)
     write_bigwig(f"{a.out}_minus.bw", lengths, bins, 1, scale, minus_sign, a.bin)

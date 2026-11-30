@@ -10,19 +10,20 @@
 #SBATCH --mem=8G
 #SBATCH --time=01:00:00
 # Resources: one pass over a single-end BAM, 1 core is enough; ~100 Mb genome in
-# 10 bp bins = 10M bins x 2 strands (< 1 GB), so 8G leaves plenty of room.
+# 50 bp bins = 2M bins x 2 strands (well under 1 GB), so 8G leaves plenty of room.
 
 # =============================================================================
-# groseq_bigwig.sh — GRO-seq BAM -> strand-specific CPM bigWigs for IGV / UCSC
+# groseq_bigwig.sh — GRO-seq BAM -> strand-specific RPKM bigWigs for IGV / UCSC
+#   Values = reads per kb per million nuclear reads, so they read well on a 0-100 scale.
 # Run groseq_process.sh --step process first (makes groseq/bam/<sample>.bam).
 #
 # Usage:
-#   sbatch groseq_bigwig.sh                 # every BAM in groseq/bam/, 10 bp bins
-#   sbatch groseq_bigwig.sh --bin 1         # 1 bp resolution (bigger files)
+#   sbatch groseq_bigwig.sh                 # every BAM in groseq/bam/, 50 bp bins
+#   sbatch groseq_bigwig.sh --bin 10        # finer resolution (noisier, same RPKM scale)
 #   sbatch groseq_bigwig.sh --negative-minus   # - strand stored as negative values
-# Outputs (OUTDIR): <sample>_plus.bw   (+ strand, CPM)
-#                   <sample>_minus.bw  (- strand, CPM; positive unless --negative-minus)
-#                   <sample>_tracks.txt  UCSC track lines (auto-scale etc.) to paste
+# Outputs (OUTDIR): <sample>_plus.bw   (+ strand, RPKM)
+#                   <sample>_minus.bw  (- strand, RPKM; positive unless --negative-minus)
+#                   <sample>_tracks.txt  UCSC track lines (0-100 scale etc.) to paste
 # =============================================================================
 set -euo pipefail
 echo "Job started: $(date) | Node: $(hostname) | Job ID: ${SLURM_JOB_ID:-not_slurm}" >&2
@@ -37,7 +38,7 @@ OUTDIR=$CE/groseq/bigwig
 URL=https://YOUR_WEB_FOLDER                  # where the .bw files are served (for _tracks.txt)
 
 # ---------- arguments ----------
-BIN=10
+BIN=50
 EXTRA=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
