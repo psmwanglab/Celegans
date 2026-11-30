@@ -8,12 +8,14 @@ What it does
    (e.g. snp_density_10kb_AB1.bedgraph). A first 'track ...' line is skipped, and
    chromosome names 'I', 'II', ... 'X' are renamed to 'chrI', ... 'chrX' (ce11 style).
    MtDNA / chrM and anything else outside chrI-V + X is ignored.
-2. Whole chromosomes: total SNPs and SNPs per 100 kb.
+2. Whole chromosomes: total SNPs and SNPs per 100 kb (--per sets the unit; --measure
+   the name, e.g. for the pi bedGraph from snp_diversity.py:
+   --measure "Differences between two strains" --per 1000 -> per kb).
 3. Bins: splits each chromosome into --bins equal bins (default 100) with EXACTLY
    the same edges as chrom_profile.py and gc_content.py
    (np.linspace(0, length, bins + 1), rounded), so all three tables join on
    chrom + bin. Each 10 kb window goes to the bin holding its midpoint;
-       snps_per_100kb = SNPs in the bin / (bp of windows in the bin) x 100,000
+       density = value in the bin / (bp of windows in the bin) x --per (default 100,000)
    (dividing by the covered bp, not the bin size, so a bin with a missing
    window is not pulled down).
 4. Plots SNP density along each chromosome (points = bins, line = LOWESS, same
@@ -22,8 +24,8 @@ What it does
 Inputs : --bedgraph  SNP density bedGraph (chrom start end count)
          --sizes     ce11 chrom.sizes (chrom <tab> length), for the bin edges
          --label     name used in titles, e.g. AB1
-Outputs: <out>_per_chrom.tsv          chrom, length_bp, snps, snps_per_100kb
-         <out>_bins<N>.tsv            chrom, start, end, bin, snps, covered_bp, snps_per_100kb
+Outputs: <out>_per_chrom.tsv          chrom, length_bp, snps, density
+         <out>_bins<N>.tsv            chrom, start, end, bin, snps, covered_bp, density
          <out>_bins<N>.png/.svg       SNP density along each chromosome
          <out>_per_chrom.png/.svg     SNP density per chromosome (bar chart)
 
@@ -50,14 +52,20 @@ plt.rcParams["pdf.fonttype"] = 42
 
 CHROMS = ["chrI", "chrII", "chrIII", "chrIV", "chrV", "chrX"]
 LOWESS_FRAC = 0.1   # fraction of bins in each smoothing window (same as chrom_profile.py)
-PER = 100_000       # density unit: SNPs per 100 kb
 
 
 def read_bedgraph(path):
     """bedGraph -> DataFrame(chrom, start, end, snps); 'track'/'browser'/'#' lines skipped."""
-    d = pd.read_csv(path, sep=r"\s+", header=None, comment="#", usecols=range(4),
+    # count the header lines first ('track ...' lines can have any number of words,
+    # so they must be skipped before pandas guesses the number of columns)
+    n_head = 0
+    with open(path) as fh:
+        for line in fh:
+            if not line.startswith(("track", "browser", "#")):
+                break
+            n_head += 1
+    d = pd.read_csv(path, sep=r"\s+", header=None, skiprows=n_head, usecols=range(4),
                     names=["chrom", "start", "end", "snps"], engine="python")
-    d = d[~d.chrom.astype(str).str.startswith(("track", "browser"))]
     d = d.astype({"chrom": str, "start": int, "end": int, "snps": float})
     # 'I' -> 'chrI' (WormBase names -> UCSC ce11 names); 'chrI' stays as it is
     d["chrom"] = np.where(d.chrom.str.startswith("chr"), d.chrom, "chr" + d.chrom)
@@ -71,7 +79,15 @@ if __name__ == "__main__":
     ap.add_argument("--out", required=True, help="output prefix, e.g. OUTDIR/AB1_snp")
     ap.add_argument("--label", default="SNPs", help="name for titles, e.g. AB1")
     ap.add_argument("--bins", type=int, default=100, help="bins per chromosome (default 100)")
+    ap.add_argument("--per", type=int, default=100_000,
+                    help="density unit in bp (default 100000 = per 100 kb; 1000 = per kb)")
+    ap.add_argument("--measure", default="SNPs",
+                    help="what the bedGraph values are, for axis labels (default 'SNPs')")
     a = ap.parse_args()
+    assert a.per > 0, "--per must be > 0"
+    PER = a.per
+    UNIT = "kb" if PER == 1000 else f"{PER / 1000:g} kb"         # e.g. '100 kb' or 'kb'
+    YLAB = f"{a.measure} per {UNIT}"                             # axis label, e.g. 'SNPs per 100 kb'
     for f in (a.bedgraph, a.sizes):
         assert os.path.exists(f), f"not found: {f}"
     assert 10 <= a.bins <= 10000, "--bins should be 10-10000"
@@ -128,12 +144,12 @@ if __name__ == "__main__":
         sub = d[d.chrom == c]
         covered = int((sub.end.clip(upper=sizes[c]) - sub.start).sum())
         rows.append({"chrom": c, "length_bp": int(sizes[c]), "covered_bp": covered,
-                     "snps": sub.snps.sum(), "snps_per_100kb": sub.snps.sum() / covered * PER})
+                     "snps": sub.snps.sum(), "density": sub.snps.sum() / covered * PER})
     per_chrom = pd.DataFrame(rows)
     genome_density = per_chrom.snps.sum() / per_chrom.covered_bp.sum() * PER
-    print(f"[2] SNPs per chromosome ({a.label})")
+    print(f"[2] per chromosome ({a.label}): density = {YLAB}")
     print(per_chrom.round(2).to_string(index=False))
-    print(f"    genome (chrI-V + X): {int(per_chrom.snps.sum()):,d} SNPs | {genome_density:.2f} per 100 kb")
+    print(f"    genome (chrI-V + X): total {per_chrom.snps.sum():,.1f} | {genome_density:.3f} {a.measure} per {UNIT}")
     # --- Validation: windows cover most of each chromosome
     low = per_chrom[per_chrom.covered_bp < 0.9 * per_chrom.length_bp]
     if len(low):
@@ -152,14 +168,14 @@ if __name__ == "__main__":
         for i in range(a.bins):
             bin_rows.append({"chrom": c, "start": edges[i], "end": edges[i + 1], "bin": i + 1,
                              "snps": snps[i], "covered_bp": int(cov[i]),
-                             "snps_per_100kb": snps[i] / cov[i] * PER if cov[i] > 0 else np.nan})
+                             "density": snps[i] / cov[i] * PER if cov[i] > 0 else np.nan})
     bins = pd.DataFrame(bin_rows)
     # --- Validation: no SNPs lost or gained when windows are grouped into bins
     assert np.isclose(bins.snps.sum(), d.snps.sum()), "SNP total changed when binning"
     assert len(bins) == len(CHROMS) * a.bins
-    print(f"[3] {a.bins} bins per chromosome | SNPs per 100 kb per bin: "
-          f"min {bins.snps_per_100kb.min():.2f} | median {bins.snps_per_100kb.median():.2f} | "
-          f"max {bins.snps_per_100kb.max():.2f} | empty bins (no windows): {bins.snps_per_100kb.isna().sum()}")
+    print(f"[3] {a.bins} bins per chromosome | {YLAB} per bin: "
+          f"min {bins.density.min():.2f} | median {bins.density.median():.2f} | "
+          f"max {bins.density.max():.2f} | empty bins (no windows): {bins.density.isna().sum()}")
 
     per_chrom.to_csv(f"{a.out}_per_chrom.tsv", sep="\t", index=False)
     bins.to_csv(f"{a.out}_bins{a.bins}.tsv", sep="\t", index=False)
@@ -168,9 +184,9 @@ if __name__ == "__main__":
     # [4a] SNP density along each chromosome: points = bins, line = LOWESS
     fig, axes = plt.subplots(2, 3, figsize=(13, 6.5), sharey=True)
     for ax, c in zip(axes.flat, CHROMS):
-        sub = bins[bins.chrom == c].dropna(subset=["snps_per_100kb"])
-        ax.scatter(sub.bin, sub.snps_per_100kb, s=12, color="#d95f0e", alpha=0.6, linewidths=0)
-        smooth = lowess(sub.snps_per_100kb, sub.bin, frac=LOWESS_FRAC, return_sorted=True)
+        sub = bins[bins.chrom == c].dropna(subset=["density"])
+        ax.scatter(sub.bin, sub.density, s=12, color="#d95f0e", alpha=0.6, linewidths=0)
+        smooth = lowess(sub.density, sub.bin, frac=LOWESS_FRAC, return_sorted=True)
         assert np.isfinite(smooth).all(), f"{c}: LOWESS failed"
         ax.plot(smooth[:, 0], smooth[:, 1], color="#7f2704", lw=2)
         ax.axhline(genome_density, color="grey", lw=0.8, ls="--")   # genome-wide density
@@ -181,9 +197,9 @@ if __name__ == "__main__":
     for ax in axes[1]:
         ax.set_xlabel(f"Chromosome position (bin; 1 = left end, {a.bins} = right end)")
     for ax in axes[:, 0]:
-        ax.set_ylabel("SNPs per 100 kb")
-    fig.suptitle(f"{a.label} SNP density, {a.bins} bins per chromosome "
-                 f"(points = bins, line = LOWESS, dashed = genome-wide {genome_density:.1f} per 100 kb)")
+        ax.set_ylabel(YLAB)
+    fig.suptitle(f"{a.label}, {a.bins} bins per chromosome "
+                 f"(points = bins, line = LOWESS, dashed = genome-wide {genome_density:.3g} per {UNIT})")
     fig.tight_layout()
     for ext in ("png", "svg"):
         fig.savefig(f"{a.out}_bins{a.bins}.{ext}", dpi=300, bbox_inches="tight")
@@ -191,11 +207,11 @@ if __name__ == "__main__":
 
     # [4b] SNP density per chromosome (bar chart, axis from 0)
     fig, ax = plt.subplots(figsize=(5, 4))
-    ax.bar(per_chrom.chrom, per_chrom.snps_per_100kb, color="#d95f0e")
+    ax.bar(per_chrom.chrom, per_chrom.density, color="#d95f0e")
     ax.axhline(genome_density, color="grey", lw=0.8, ls="--")
-    ax.set_ylabel("SNPs per 100 kb")
+    ax.set_ylabel(YLAB)
     ax.set_xlabel("Chromosome")
-    ax.set_title(f"{a.label} SNP density per chromosome")
+    ax.set_title(f"{a.label} per chromosome")
     ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout()
     for ext in ("png", "svg"):
