@@ -1,0 +1,3 @@
+# Python bytecode cache (made automatically when scripts run; never commit)
+__pycache__/
+*.pyc
