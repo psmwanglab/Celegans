@@ -59,7 +59,8 @@ fi
 [[ -s "$FASTA" ]]  || { echo "ERROR: FASTA not found or empty: $FASTA" >&2; exit 1; }
 if [[ "$FASTA" == *.gz ]]; then
     # pysam reads bgzip-compressed FASTA, but not plain gzip
-    gzip -dc "$FASTA" | head -c 1 >/dev/null
+    # (wrapped in '|| true': 'head' closes the pipe early, which 'set -o pipefail' would treat as an error)
+    { gzip -dc "$FASTA" | head -c 1 >/dev/null; } || true
     echo "[Note] $FASTA is gzipped: if pysam fails, it is plain gzip, not bgzip — use the uncompressed .fa" >&2
 fi
 mkdir -p "$(dirname "$OUT")"
