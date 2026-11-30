@@ -20,9 +20,19 @@
 #   sbatch plot_all_genes_expression.sh --groups silent,Q4 # any subset, comma-separated
 #   With --groups the profile plots are named <OUT>_profile_<groups>.png/.svg (e.g. _profile_Q4),
 #   so the all-groups plot is kept; _profile.tsv, heatmap and Spearman always use every gene.
+#
+# Before you submit (checklist):
+#   1. Inputs exist: the mask BED (signal_filter.sh --fold 10 --extend-fold 3) and the genes
+#      table (optimise_genes.sh). The script stops with an ERROR naming any missing file.
+#   2. Scripts are up to date:  cd .../analysis_script/newscripts && git pull --ff-only
+#   3. The log folder exists (SLURM does not create it):
+#        mkdir -p /nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans/Error
+#   4. Submit from .../newscripts/figure4, then follow the log:
+#        tail -f .../C.elegans/Error/allgenes_expr_<jobid>.error
+#   5. To use other BAMs, mask or genes, edit the paths in the 'EDIT HERE' section below.
 set -euo pipefail
 
-# ---------- arguments ----------
+# ---------- arguments (read what was typed after 'sbatch plot_all_genes_expression.sh') ----------
 SHOW_GROUPS="all"          # NOTE: not 'GROUPS' — that is a built-in bash variable
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -43,13 +53,16 @@ if [[ "${SHOW_GROUPS,,}" != "all" ]]; then
     TAG="_${TAG#-}"                                    # e.g. _Q4 or _silent-Q4
 fi
 
-CE=/nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans
+# ---------- paths (EDIT HERE to use other files) ----------
+CE=/nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans     # project folder
 PYTHON=/nfs/home/pmaharj1/software/conda_env/cutadaptenv/envs/project/bin/python
 SCRIPT=$CE/analysis_script/newscripts/figure4/plot_all_genes_expression.py
-UNTREATED=$CE/bamfiles/Celegans_Embryo_Untreated_S66.filter.bam
-TREATED=$CE/bamfiles/Celegans_Embryo_RNaseH_treated_S65.filter.bam
-MASK=$CE/analysis_output/misfiles/rnaseh_artifacts_10x_ext3x.bed
-GENES=$CE/analysis_output/optimised_genes/celegans_embryo_genes_opt.tsv
+UNTREATED=$CE/bamfiles/Celegans_Embryo_Untreated_S66.filter.bam         # DRIP library (top row)
+TREATED=$CE/bamfiles/Celegans_Embryo_RNaseH_treated_S65.filter.bam      # RNase H control (bottom row)
+MASK=$CE/analysis_output/misfiles/rnaseh_artifacts_10x_ext3x.bed       # artifact regions removed
+GENES=$CE/analysis_output/optimised_genes/celegans_embryo_genes_opt.tsv  # TSS/TES + GRO-seq reads
+# output PREFIX: files are <OUT>_profile*.png, <OUT>_heatmap.png, ... (change the name if you
+# change the mask, e.g. ..._m10_allgenes, so results from different masks don't overwrite)
 OUT=$CE/analysis_output/allgenes_expression/celegans_embryo_m10ext3_allgenes
 
 # conda env bin/ first on PATH so samtools is found (same setup as the other wrappers)

@@ -21,6 +21,44 @@ Outputs : <out>_profile.png/.svg/.tsv  2 x 2 metaplots (rows: untreated, RNase H
           <out>_spearman.tsv           per-gene signal (TSS / TES +/- 1 kb) vs transcription
 Layout follows Sanz et al. 2016 (Mol Cell), where DRIP signal is shown for genes
 binned by nascent transcription.
+
+HOW TO RUN
+==========
+Step 1. Make the inputs first (once; skip if the files already exist):
+          sbatch signal_filter.sh --fold 10 --extend-fold 3   -> rnaseh_artifacts_10x_ext3x.bed (--mask)
+          sbatch groseq_process.sh --step all                  -> GRO-seq BAM (SRR639126.bam)
+          sbatch optimise_genes.sh                             -> celegans_embryo_genes_opt.tsv (--genes)
+Step 2. Update the server copy of the scripts (inside .../analysis_script/newscripts):
+          git pull --ff-only
+Step 3. Submit the job from the figure4 folder (the wrapper fills in all paths):
+          sbatch plot_all_genes_expression.sh                     # all groups: silent, Q1-Q4
+          sbatch plot_all_genes_expression.sh --groups Q4         # only the most transcribed quartile
+          sbatch plot_all_genes_expression.sh --groups silent,Q4  # any subset, comma-separated
+        Or run Python directly (e.g. for a test):
+          python plot_all_genes_expression.py --untreated U.bam --treated T.bam \
+              --mask mask.bed --genes genes_opt.tsv --out OUTDIR/prefix --groups Q4
+Step 4. Check the log: C.elegans/Error/allgenes_expr_<jobid>.out / .error
+          [0] which groups are drawn        [1] genes per group (silent, Q1-Q4)
+          [2] reads + background per library [4] groups written to the TSV
+          [6] Spearman table                 'Done.' = finished without errors
+Step 5. Outputs: analysis_output/allgenes_expression/celegans_embryo_m10ext3_allgenes_*
+
+READING THE PROFILE FIGURE
+==========================
+  x-axis : distance from the TSS (left column) or TES (right column) in bp, -3 kb to +3 kb,
+           linear, 50 bp bins; strand-aware, so left = upstream (5'), right = downstream (3')
+  y-axis : log2(mean fold over genome background), linear; shared by all 4 panels.
+           0 = a typical background 1 kb tile of THAT library, 1 = 2x background.
+           Each row is scaled to its own library, so rows compare SHAPE, not amount.
+  shading: 95% confidence interval across genes (mean +/- 1.96 x SEM)
+  rows   : top = untreated DRIP, bottom = RNase H-treated (true R-loops should drop)
+
+TO CHANGE SETTINGS
+==================
+  Window size / bin size  -> FLANK and PBIN below (constants)
+  'silent' read cut-off   -> MIN_READS below
+  Line colours            -> COLORS below
+  Input files / output    -> the paths in plot_all_genes_expression.sh (EDIT HERE section)
 """
 import argparse
 import warnings
@@ -100,15 +138,24 @@ if __name__ == "__main__":
                          "heatmap and Spearman table always use every gene.")
     a = ap.parse_args()
 
-    # --groups -> list of groups to DRAW, in the fixed order of GROUPS, plus a file-name tag
-    canon = {grp.lower(): grp for grp in GROUPS}                 # 'q4' -> 'Q4'
+    # ---- --groups: which GRO-seq groups to DRAW in the profile figure -------------------
+    # Turns what you typed into two things:
+    #   show : list of groups to draw, always in the order silent, Q1, Q2, Q3, Q4
+    #   tag  : text added to the figure file name ('' when all groups are drawn)
+    # Examples:   --groups all         -> show = all 5 groups,   tag = ''
+    #             --groups Q4          -> show = ['Q4'],          tag = '_Q4'
+    #             --groups q4,silent   -> show = ['silent','Q4'], tag = '_silent-Q4'
+    # To add a new option value, it must be one of the names in GROUPS (top of the script).
+    canon = {grp.lower(): grp for grp in GROUPS}                 # 'q4' -> 'Q4' (case-insensitive)
     if a.groups.strip().lower() == "all":
         show = list(GROUPS)
     else:
+        # split 'silent, Q4' into ['silent', 'q4'] (spaces removed, lower case)
         asked = [x.strip().lower() for x in a.groups.split(",") if x.strip()]
         # --- Validation: every name is a real group, and at least one was given
         bad = [x for x in asked if x not in canon]
         assert asked and not bad, f"--groups: unknown {bad or a.groups!r}; choose from {GROUPS} or 'all'"
+        # walk GROUPS in its fixed order, so 'Q4,silent' and 'silent,Q4' give the same plot
         show = [grp for grp in GROUPS if grp.lower() in asked]
     # tag only when a subset is drawn, so the default output names stay the same as before
     tag = "" if show == GROUPS else "_" + "-".join(show)       # e.g. _Q4 or _silent-Q4
@@ -157,6 +204,8 @@ if __name__ == "__main__":
                 mean = np.nanmean(X, 0)                               # mean fold per bin
                 se = np.nanstd(X, 0) / np.sqrt(np.isfinite(X).sum(0))
                 lg = lambda v: np.log2(np.clip(v, 1e-3, None))
+                # The mean/CI of EVERY group is computed (for the TSV); only groups chosen
+                # with --groups are drawn. To change line width or shading, edit here.
                 if grp in show:                                       # --groups: draw only these
                     ax.plot(x, lg(mean), color=COLORS[grp], lw=1.8, label=f"{grp} (n={len(X):,d})")
                     ax.fill_between(x, lg(mean - 1.96 * se), lg(mean + 1.96 * se), color=COLORS[grp],
