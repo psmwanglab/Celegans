@@ -19,6 +19,10 @@
 #   sbatch plot_all_genes_expression.sh --groups Q4        # only the most transcribed quartile
 #   sbatch plot_all_genes_expression.sh --groups silent,Q4 # any subset, comma-separated
 #   sbatch plot_all_genes_expression.sh --groups Q4 --block 1   # Q4 heatmap, one row per gene
+#   sbatch plot_all_genes_expression.sh --min-length 5000  # only genes >= 5 kb (TSS to TES)
+#   sbatch plot_all_genes_expression.sh --min-length 5000 --groups Q3,Q4
+#   --min-length N keeps genes with TSS-TES length >= N bp (groups are made from all genes
+#   first, so each gene keeps its group); all outputs get _min<N>kb in the name.
 #   --groups picks the lines in the profile AND the genes in the heatmap; outputs get a tag,
 #   e.g. <OUT>_profile_Q4.png and <OUT>_heatmap_Q4.png, so the all-groups plots are kept.
 #   --block N = genes averaged per heatmap row (default 50); a non-default N adds _b<N>
@@ -38,15 +42,19 @@ set -euo pipefail
 # ---------- arguments (read what was typed after 'sbatch plot_all_genes_expression.sh') ----------
 SHOW_GROUPS="all"          # NOTE: not 'GROUPS' — that is a built-in bash variable
 BLOCK="50"                 # genes averaged per heatmap row
+MINLEN="0"                 # --min-length: shortest gene kept, in bp (0 = all genes)
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --groups) SHOW_GROUPS="${2:?--groups needs a value, e.g. Q4}"; shift 2 ;;
         --block)  BLOCK="${2:?--block needs a number, e.g. 1}";       shift 2 ;;
-        *) echo "ERROR: unknown option '$1' (use --groups, --block)" >&2; exit 1 ;;
+        --min-length) MINLEN="${2:?--min-length needs a number of bp, e.g. 5000}"; shift 2 ;;
+        *) echo "ERROR: unknown option '$1' (use --groups, --block, --min-length)" >&2; exit 1 ;;
     esac
 done
 # --- Validation: --block is a whole number >= 1
 [[ "$BLOCK" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --block must be a whole number >= 1 (got '$BLOCK')" >&2; exit 1; }
+# --- Validation: --min-length is a whole number of bp
+[[ "$MINLEN" =~ ^[0-9]+$ ]] || { echo "ERROR: --min-length must be a whole number of bp (got '$MINLEN')" >&2; exit 1; }
 # --- Validation: known group names; build the same file tag as the Python script (fixed order)
 TAG=""
 if [[ "${SHOW_GROUPS,,}" != "all" ]]; then
@@ -88,10 +96,15 @@ for COL in chrom strand TSS TES TSS_annot TES_annot gro_reads; do
 done
 for B in "$UNTREATED" "$TREATED"; do [[ -f "$B.bai" ]] || samtools index "$B"; done
 mkdir -p "$(dirname "$OUT")"
-echo "[Check] inputs OK | groups drawn: $SHOW_GROUPS${TAG:+ (file tag $TAG)} | heatmap: $BLOCK gene(s) per row" >&2
+echo "[Check] inputs OK | groups drawn: $SHOW_GROUPS${TAG:+ (file tag $TAG)} | heatmap: $BLOCK gene(s) per row | min length: $MINLEN bp" >&2
 
 "$PYTHON" "$SCRIPT" --untreated "$UNTREATED" --treated "$TREATED" --mask "$MASK" --genes "$GENES" \
-    --out "$OUT" --groups "$SHOW_GROUPS" --block "$BLOCK"
+    --out "$OUT" --groups "$SHOW_GROUPS" --block "$BLOCK" --min-length "$MINLEN"
+
+# the Python script adds _min<N>kb to the prefix when --min-length > 0; match it for the checks
+if [[ "$MINLEN" != "0" ]]; then
+    OUT="${OUT}_min$(awk -v n="$MINLEN" 'BEGIN{printf "%g", n/1000}')kb"
+fi
 
 for F in "${OUT}_profile${TAG}.png" "${OUT}_profile${TAG}.svg" "${OUT}_profile.tsv" \
          "${OUT}_heatmap${HTAG}.png" "${OUT}_heatmap${HTAG}.svg" "${OUT}_spearman.tsv"; do

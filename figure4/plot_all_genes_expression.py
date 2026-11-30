@@ -23,6 +23,14 @@ Outputs : <out>_profile.png/.svg/.tsv  2 x 2 metaplots (rows: untreated, RNase H
                                        --block N = genes per row (1 = one row per gene;
                                        a non-default N adds _b<N>, e.g. _heatmap_Q4_b1.png)
           <out>_spearman.tsv           per-gene signal (TSS / TES +/- 1 kb) vs transcription
+Length  : --min-length N (bp) keeps only genes whose TSS-to-TES length is >= N, e.g. 5000.
+          Why: in short genes the +/- 3 kb TSS window also contains the TES (and the TES
+          window the TSS), so promoter and termination R-loops overlap and blur the profile.
+          Long genes (e.g. otub-2, 15 kb) show the two peaks separately.
+          The quartiles (Q1-Q4) are made from ALL genes FIRST, then the length filter is
+          applied, so a gene keeps the same group as without the filter (and as in
+          export_gene_groups.py). All outputs get a tag, e.g. <out>_min5kb_profile.png,
+          so the unfiltered results are not overwritten.
 Layout follows Sanz et al. 2016 (Mol Cell), where DRIP signal is shown for genes
 binned by nascent transcription.
 
@@ -39,6 +47,8 @@ Step 3. Submit the job from the figure4 folder (the wrapper fills in all paths):
           sbatch plot_all_genes_expression.sh --groups Q4         # only the most transcribed quartile
           sbatch plot_all_genes_expression.sh --groups silent,Q4  # any subset, comma-separated
           sbatch plot_all_genes_expression.sh --groups Q4 --block 1  # Q4 heatmap, one row per gene
+          sbatch plot_all_genes_expression.sh --min-length 5000      # only genes >= 5 kb
+          sbatch plot_all_genes_expression.sh --min-length 5000 --groups Q3,Q4
         Or run Python directly (e.g. for a test):
           python plot_all_genes_expression.py --untreated U.bam --treated T.bam \
               --mask mask.bed --genes genes_opt.tsv --out OUTDIR/prefix --groups Q4
@@ -143,7 +153,16 @@ if __name__ == "__main__":
                          "the _profile.tsv and Spearman table always use every gene.")
     ap.add_argument("--block", type=int, default=50,
                     help="heatmap: genes averaged per row (default 50; 1 = one row per gene)")
+    ap.add_argument("--min-length", type=int, default=0,
+                    help="keep only genes with TSS-to-TES length >= this many bp (default 0 = all)")
     a = ap.parse_args()
+    # --- Validation: length cut-off is not negative
+    assert a.min_length >= 0, f"--min-length {a.min_length}: must be >= 0"
+    # Output tag for the length filter, e.g. 5000 -> '_min5kb', 2500 -> '_min2.5kb'
+    # (added to the prefix, so EVERY output file of a filtered run has its own name)
+    if a.min_length > 0:
+        a.out = f"{a.out}_min{a.min_length / 1000:g}kb"
+        print(f"[0] length filter: genes >= {a.min_length:,d} bp | output prefix {a.out}")
     # --- Validation: at least one gene per heatmap row
     assert a.block >= 1, f"--block {a.block}: must be >= 1 (genes per heatmap row)"
 
@@ -182,6 +201,25 @@ if __name__ == "__main__":
     print(f"[1] genes: {len(g):,d}")
     print(g.groupby("group").gro_per_kb.agg(["size", "min", "median", "max"]).reindex(GROUPS).round(1).to_string())
     assert (g.group.value_counts().reindex(GROUPS[1:]) > 0).all(), "a quartile is empty"
+
+    # [1b] length filter (AFTER the quartiles, so each gene keeps its group)
+    #      Length = distance between the TSS and TES the profiles are centred on.
+    if a.min_length > 0:
+        g["length_used"] = (g.TES - g.TSS).abs()
+        before = g.group.value_counts().reindex(GROUPS).fillna(0).astype(int)
+        g = g[g.length_used >= a.min_length].reset_index(drop=True)
+        after = g.group.value_counts().reindex(GROUPS).fillna(0).astype(int)
+        # --- Checkpoint: genes kept per group (shows how much each group shrinks)
+        print(f"[1b] genes kept with TSS-TES length >= {a.min_length:,d} bp: {len(g):,d}")
+        print(pd.DataFrame({"before": before, "kept": after,
+                            "kept_%": (100 * after / before.clip(lower=1)).round(1)}).to_string())
+        # --- Validation: enough genes left to draw the requested groups (>= 20 each)
+        few = [grp for grp in show if after[grp] < 20]
+        assert len(few) < len(show), (f"--min-length {a.min_length}: fewer than 20 genes left in "
+                                      f"every requested group {show}; use a smaller cut-off")
+        if few:
+            print(f"    WARNING: < 20 genes in {few} -> not drawn")
+        expressed = g.gro_reads >= MIN_READS          # recomputed for the filtered table
 
     # [2] signal
     print("[2] signal")
