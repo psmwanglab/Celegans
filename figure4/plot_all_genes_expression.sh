@@ -13,7 +13,35 @@
 # plot_all_genes_expression.sh — R-loop signal at TSS / TES of ALL genes by GRO-seq level
 # Run optimise_genes.sh first. Outputs in analysis_output/allgenes_expression/:
 #   <OUT>_profile.png/.svg/.tsv, <OUT>_heatmap.png/.svg, <OUT>_spearman.tsv
+#
+# Usage:
+#   sbatch plot_all_genes_expression.sh                    # all groups (silent, Q1-Q4)
+#   sbatch plot_all_genes_expression.sh --groups Q4        # only the most transcribed quartile
+#   sbatch plot_all_genes_expression.sh --groups silent,Q4 # any subset, comma-separated
+#   With --groups the profile plots are named <OUT>_profile_<groups>.png/.svg (e.g. _profile_Q4),
+#   so the all-groups plot is kept; _profile.tsv, heatmap and Spearman always use every gene.
 set -euo pipefail
+
+# ---------- arguments ----------
+SHOW_GROUPS="all"          # NOTE: not 'GROUPS' — that is a built-in bash variable
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --groups) SHOW_GROUPS="${2:?--groups needs a value, e.g. Q4}"; shift 2 ;;
+        *) echo "ERROR: unknown option '$1' (use --groups)" >&2; exit 1 ;;
+    esac
+done
+# --- Validation: known group names; build the same file tag as the Python script (fixed order)
+TAG=""
+if [[ "${SHOW_GROUPS,,}" != "all" ]]; then
+    IFS=',' read -ra GL <<< "${SHOW_GROUPS,,}"
+    for G in "${GL[@]}"; do
+        [[ "$G" =~ ^(silent|q1|q2|q3|q4)$ ]] || { echo "ERROR: --groups '$G' unknown (use silent, Q1, Q2, Q3, Q4 or all)" >&2; exit 1; }
+    done
+    for G in silent Q1 Q2 Q3 Q4; do
+        [[ ",${SHOW_GROUPS,,}," == *",${G,,},"* ]] && TAG+="-$G"
+    done
+    TAG="_${TAG#-}"                                    # e.g. _Q4 or _silent-Q4
+fi
 
 CE=/nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans
 PYTHON=/nfs/home/pmaharj1/software/conda_env/cutadaptenv/envs/project/bin/python
@@ -39,11 +67,12 @@ for COL in chrom strand TSS TES TSS_annot TES_annot gro_reads; do
 done
 for B in "$UNTREATED" "$TREATED"; do [[ -f "$B.bai" ]] || samtools index "$B"; done
 mkdir -p "$(dirname "$OUT")"
-echo "[Check] inputs OK" >&2
+echo "[Check] inputs OK | groups drawn: $SHOW_GROUPS${TAG:+ (file tag $TAG)}" >&2
 
-"$PYTHON" "$SCRIPT" --untreated "$UNTREATED" --treated "$TREATED" --mask "$MASK" --genes "$GENES" --out "$OUT"
+"$PYTHON" "$SCRIPT" --untreated "$UNTREATED" --treated "$TREATED" --mask "$MASK" --genes "$GENES" \
+    --out "$OUT" --groups "$SHOW_GROUPS"
 
-for F in "${OUT}_profile.png" "${OUT}_profile.svg" "${OUT}_profile.tsv" \
+for F in "${OUT}_profile${TAG}.png" "${OUT}_profile${TAG}.svg" "${OUT}_profile.tsv" \
          "${OUT}_heatmap.png" "${OUT}_heatmap.svg" "${OUT}_spearman.tsv"; do
     [[ -s "$F" ]] || { echo "ERROR: $F not written" >&2; exit 1; }
 done

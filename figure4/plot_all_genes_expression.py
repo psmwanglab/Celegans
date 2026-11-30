@@ -12,6 +12,10 @@ Signal  : read midpoints, MAPQ >= 10, mask removed, reads per kb per 10M nuclear
 Window  : TSS / TES +/- 3 kb, 50 bp bins, strand-aware (5' -> 3' left to right)
 Outputs : <out>_profile.png/.svg/.tsv  2 x 2 metaplots (rows: untreated, RNase H-treated;
                                        columns: TSS, TES), one line per group
+                                       --groups Q4 (or e.g. silent,Q4) draws only those groups;
+                                       the plots then get a tag, e.g. <out>_profile_Q4.png,
+                                       so the all-groups plot is not overwritten. The .tsv
+                                       always holds every group.
           <out>_heatmap.png/.svg       untreated TSS and TES, genes sorted by transcription
                                        (highest at top), each row = mean of 50 genes
           <out>_spearman.tsv           per-gene signal (TSS / TES +/- 1 kb) vs transcription
@@ -89,7 +93,26 @@ if __name__ == "__main__":
     ap.add_argument("--mask", required=True)
     ap.add_argument("--genes", required=True, help="optimise_genes.py <out>.tsv")
     ap.add_argument("--out", required=True, help="output prefix")
+    ap.add_argument("--groups", default="all",
+                    help="GRO-seq groups drawn in the metaplots, comma-separated from "
+                         "silent,Q1,Q2,Q3,Q4 (case-insensitive), e.g. 'Q4' or 'silent,Q4'; "
+                         "default 'all'. Only the _profile plots change: the _profile.tsv, "
+                         "heatmap and Spearman table always use every gene.")
     a = ap.parse_args()
+
+    # --groups -> list of groups to DRAW, in the fixed order of GROUPS, plus a file-name tag
+    canon = {grp.lower(): grp for grp in GROUPS}                 # 'q4' -> 'Q4'
+    if a.groups.strip().lower() == "all":
+        show = list(GROUPS)
+    else:
+        asked = [x.strip().lower() for x in a.groups.split(",") if x.strip()]
+        # --- Validation: every name is a real group, and at least one was given
+        bad = [x for x in asked if x not in canon]
+        assert asked and not bad, f"--groups: unknown {bad or a.groups!r}; choose from {GROUPS} or 'all'"
+        show = [grp for grp in GROUPS if grp.lower() in asked]
+    # tag only when a subset is drawn, so the default output names stay the same as before
+    tag = "" if show == GROUPS else "_" + "-".join(show)       # e.g. _Q4 or _silent-Q4
+    print(f"[0] groups drawn in the metaplots: {show}" + (f" (file tag {tag})" if tag else ""))
 
     # [1] genes and transcription groups
     g = pd.read_csv(a.genes, sep="\t")
@@ -126,6 +149,7 @@ if __name__ == "__main__":
     for i, lib in enumerate(libs):
         for j, anc in enumerate(("TSS", "TES")):
             ax = axes[i, j]
+            n_drawn = 0                                               # lines drawn in this panel
             for grp in GROUPS:
                 X = M[(lib, anc)][(g.group == grp).to_numpy()]
                 if len(X) < 20:                                  # too few genes for a stable mean
@@ -133,10 +157,17 @@ if __name__ == "__main__":
                 mean = np.nanmean(X, 0)                               # mean fold per bin
                 se = np.nanstd(X, 0) / np.sqrt(np.isfinite(X).sum(0))
                 lg = lambda v: np.log2(np.clip(v, 1e-3, None))
-                ax.plot(x, lg(mean), color=COLORS[grp], lw=1.8, label=f"{grp} (n={len(X):,d})")
-                ax.fill_between(x, lg(mean - 1.96 * se), lg(mean + 1.96 * se), color=COLORS[grp], alpha=0.15, lw=0)
+                if grp in show:                                       # --groups: draw only these
+                    ax.plot(x, lg(mean), color=COLORS[grp], lw=1.8, label=f"{grp} (n={len(X):,d})")
+                    ax.fill_between(x, lg(mean - 1.96 * se), lg(mean + 1.96 * se), color=COLORS[grp],
+                                    alpha=0.15, lw=0)
+                    n_drawn += 1
+                # every group goes to the TSV, drawn or not
                 rows.append(pd.DataFrame({"library": lib, "anchor": anc, "group": grp, "x_bp": x,
                                           "mean_fold": mean, "log2_mean_fold": np.log2(mean), "se_fold": se}))
+            # --- Validation: each panel shows at least one of the requested groups
+            assert n_drawn > 0, (f"{lib} / {anc}: none of {show} has >= 20 genes — "
+                                 "nothing to draw")
             ax.axvline(0, color="grey", lw=0.8, ls=":")
             ax.axhline(0, color="#bdbdbd", lw=0.8)
             ax.set_xlim(-FLANK, FLANK)
@@ -151,10 +182,13 @@ if __name__ == "__main__":
     axes[0, 0].legend(frameon=False, fontsize=8, title="GRO-seq level", title_fontsize=8)
     fig.tight_layout()
     for ext in ("png", "svg"):
-        fig.savefig(f"{a.out}_profile.{ext}", dpi=300, bbox_inches="tight")
+        fig.savefig(f"{a.out}_profile{tag}.{ext}", dpi=300, bbox_inches="tight")
     plt.close(fig)
-    pd.concat(rows).to_csv(f"{a.out}_profile.tsv", sep="\t", index=False)
-    print(f"    saved {a.out}_profile.png/.svg/.tsv")
+    prof = pd.concat(rows)
+    # --- Validation: the TSV holds every group with >= 20 genes, whatever was drawn
+    print(f"    groups in the TSV: {list(prof['group'].unique())}")
+    prof.to_csv(f"{a.out}_profile.tsv", sep="\t", index=False)
+    print(f"    saved {a.out}_profile{tag}.png/.svg and {a.out}_profile.tsv")
 
     # [5] heatmaps (untreated): rows sorted by transcription, highest at top; silent at bottom
     print("[5] heatmaps")
