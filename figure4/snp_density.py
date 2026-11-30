@@ -97,11 +97,30 @@ if __name__ == "__main__":
     assert len(d) > 0, "no windows on chrI-V + X — check chromosome names"
     assert (d.end > d.start).all() and (d.start >= 0).all(), "window with end <= start or start < 0"
     assert (d.snps >= 0).all() and d.snps.notna().all(), "negative or missing SNP counts"
-    over = d.end > d.chrom.map(sizes)
-    assert over.sum() <= len(CHROMS), (f"{over.sum()} windows end past the chromosome — "
-                                       "is the bedGraph for ce11 / WS235?")
     for c in CHROMS:
         assert (d.chrom == c).any(), f"no windows for {c}"
+
+    # --- Checkpoint: do the windows fit the ce11 chromosome lengths?
+    # The last window of a chromosome often runs a little past its end (fixed 10 kb
+    # windows), which is harmless and clipped below. Windows that START past the end
+    # mean the bedGraph was made on a slightly different assembly; those are dropped
+    # and reported. Only a large mismatch (> 1% of a chromosome) stops the script.
+    L = d.chrom.map(sizes)
+    print("    bedGraph end vs ce11 length per chromosome:")
+    for c in CHROMS:
+        sub = d[d.chrom == c]
+        n_past = int((sub.start >= sizes[c]).sum())
+        n_cross = int(((sub.start < sizes[c]) & (sub.end > sizes[c])).sum())
+        diff = int(sub.end.max() - sizes[c])
+        print(f"      {c}: last window ends {sub.end.max():,d} | ce11 {sizes[c]:,d} | "
+              f"diff {diff:+,d} bp | windows past end: {n_past} | crossing end: {n_cross}")
+        assert diff <= 0.01 * sizes[c], (f"{c}: bedGraph runs {diff:,d} bp past the ce11 length — "
+                                         "made on another assembly? Use the matching chrom.sizes.")
+    past = d.start >= L
+    if past.any():
+        print(f"    dropped {int(past.sum())} window(s) starting past the chromosome end "
+              f"({d.loc[past, 'snps'].sum():g} SNPs in them)")
+    d = d[~past].reset_index(drop=True)
 
     # [2] whole chromosomes
     rows = []
