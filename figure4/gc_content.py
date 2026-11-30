@@ -13,15 +13,16 @@ What it does
    GC% = (G + C) / (A + C + G + T) x 100 — N bases (gaps) are left out of the
    denominator, so a bin with gaps is not pulled down; n_frac reports how much
    of each bin was N.
-4. Plots GC% along each chromosome (one panel per chromosome) and a bar chart of
-   GC% per chromosome. Arial font; PNG + SVG.
+4. Plots GC% along each chromosome (one panel per chromosome): each bin is a point,
+   and a LOWESS-smoothed line (frac = LOWESS_FRAC, same as chrom_profile.py) shows
+   the trend. Also a bar chart of GC% per chromosome. Arial font; PNG + SVG.
 
 Inputs : --fasta  ce11 genome FASTA (plain or bgzip; a .fai index is made if missing)
 Outputs: <out>_per_chrom.tsv          chrom, length_bp, gc_pct, n_frac
          <out>_bins<N>.tsv            chrom, start, end, bin, gc_pct, n_frac
          <out>_bins<N>.png/.svg       GC% along each chromosome
          <out>_per_chrom.png/.svg     GC% per chromosome (bar chart)
-Needs  : pysam, numpy, pandas, matplotlib (all in the 'project' conda env)
+Needs  : pysam, numpy, pandas, matplotlib, statsmodels (all in the 'project' conda env)
 
 Usage
 -----
@@ -37,6 +38,7 @@ import pysam
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from statsmodels.nonparametric.smoothers_lowess import lowess
 
 plt.rcParams["font.family"] = "sans-serif"
 plt.rcParams["font.sans-serif"] = ["Arial", "Liberation Sans", "DejaVu Sans"]   # Arial if installed
@@ -44,6 +46,7 @@ plt.rcParams["svg.fonttype"] = "none"                                           
 plt.rcParams["pdf.fonttype"] = 42
 
 CHROMS = ["chrI", "chrII", "chrIII", "chrIV", "chrV", "chrX"]
+LOWESS_FRAC = 0.1   # fraction of bins in each smoothing window (same as chrom_profile.py)
 
 
 def base_counts(seq):
@@ -114,11 +117,16 @@ if __name__ == "__main__":
     print(f"    saved {a.out}_per_chrom.tsv and {a.out}_bins{a.bins}.tsv")
 
     # [4a] GC% along each chromosome: one panel per chromosome, shared y-axis
+    #      points = individual bins; line = LOWESS smooth of those points
     fig, axes = plt.subplots(2, 3, figsize=(13, 6.5), sharey=True)
     for ax, c in zip(axes.flat, CHROMS):
-        sub = bins[bins.chrom == c]
+        sub = bins[bins.chrom == c].dropna(subset=["gc_pct"])     # all-N bins have no GC%
         L = per_chrom.set_index("chrom").length_bp[c]
-        ax.plot(sub.bin, sub.gc_pct, color="#2c7fb8", lw=1.5)
+        ax.scatter(sub.bin, sub.gc_pct, s=12, color="#2c7fb8", alpha=0.6, linewidths=0)
+        smooth = lowess(sub.gc_pct, sub.bin, frac=LOWESS_FRAC, return_sorted=True)
+        # --- Validation: one smoothed value per bin, no NaN
+        assert len(smooth) == len(sub) and np.isfinite(smooth).all(), f"{c}: LOWESS failed"
+        ax.plot(smooth[:, 0], smooth[:, 1], color="#08306b", lw=2)
         ax.axhline(total_gc, color="grey", lw=0.8, ls="--")       # genome-wide GC%
         ax.set_title(f"{c} ({L / 1e6:.1f} Mb)")
         ax.set_xlim(0, a.bins + 1)
@@ -128,7 +136,7 @@ if __name__ == "__main__":
     for ax in axes[:, 0]:
         ax.set_ylabel("GC content (%)")
     fig.suptitle(f"C. elegans (ce11) GC content, {a.bins} bins per chromosome "
-                 f"(dashed = genome-wide {total_gc:.1f}%)")
+                 f"(points = bins, line = LOWESS, dashed = genome-wide {total_gc:.1f}%)")
     fig.tight_layout()
     for ext in ("png", "svg"):
         fig.savefig(f"{a.out}_bins{a.bins}.{ext}", dpi=300, bbox_inches="tight")
