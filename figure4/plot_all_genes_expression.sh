@@ -24,6 +24,11 @@ MASK=$CE/analysis_output/misfiles/rnaseh_artifacts_10x_ext3x.bed
 GENES=$CE/analysis_output/optimised_genes/celegans_embryo_genes_opt.tsv
 OUT=$CE/analysis_output/allgenes_expression/celegans_embryo_m10ext3_allgenes
 
+# conda env bin/ first on PATH so samtools is found (same setup as the other wrappers)
+module load anaconda3/
+export PATH="$(dirname "$PYTHON"):$PATH"
+command -v samtools >/dev/null || { echo "ERROR: samtools not on PATH (looked in $(dirname "$PYTHON"))" >&2; exit 1; }
+
 # ---------- checks before running ----------
 [[ -x "$PYTHON" ]] || { echo "ERROR: python not found: $PYTHON" >&2; exit 1; }
 for F in "$SCRIPT" "$UNTREATED" "$TREATED" "$MASK" "$GENES"; do

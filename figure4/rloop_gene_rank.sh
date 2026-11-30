@@ -27,12 +27,21 @@ OUT=$CE/analysis_output/rloop_gene_rank/celegans_embryo_m10ext3
 CHROM_SIZES=/nfs/home/pmaharj1/UTK0146/Prabal/genome/C.elegans/ce11.chrom.size
 UCSC=$HOME/software/ucsc            # bedToBigBed is downloaded here if missing
 
+# conda env bin/ first on PATH so samtools is found (same setup as the other wrappers)
+module load anaconda3/
+export PATH="$(dirname "$PYTHON"):$PATH"
+command -v samtools >/dev/null || { echo "ERROR: samtools not on PATH (looked in $(dirname "$PYTHON"))" >&2; exit 1; }
+
 # ---------- checks BEFORE running (the job stops here if anything is wrong) ----------
 # 1. every input file exists and is not empty; python is there
 [[ -x "$PYTHON" ]] || { echo "ERROR: python not found: $PYTHON" >&2; exit 1; }
 for F in "$SCRIPT" "$UNTREATED" "$TREATED" "$MASK" "$GENES" "$CHROM_SIZES"; do
     [[ -s "$F" ]] || { echo "ERROR: not found or empty: $F" >&2; exit 1; }
 done
+# 1b. the script must be the RANKING script (it takes --treated). In the repo, rloop_gene_rank.py
+#     was once overwritten by an old copy of plot_tss_tes.py, which has no --treated option.
+grep -q -- '"--treated"' "$SCRIPT" || { echo "ERROR: $SCRIPT is not the R-loop ranking script (no --treated option;" \
+    "it looks like a copy of plot_tss_tes.py) — put the real rloop_gene_rank.py there" >&2; exit 1; }
 # 2. the optimised-genes table has the columns the script needs
 for COL in chrom gene strand TSS TES; do
     head -1 "$GENES" | tr '\t' '\n' | grep -qx "$COL" || { echo "ERROR: column $COL missing in $GENES (run optimise_genes.sh)" >&2; exit 1; }

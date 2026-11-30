@@ -17,7 +17,7 @@ FIXES relative to the previous version
 2. Autosomes = chrI, chrII, chrIII, chrIV, chrV (previously only chrV).
 3. Normalisation read count excludes chrM (same CPM bug fixed for Ascaris).
 4. Aggregation uses the normalised count column.
-5. Figures saved as PDF + PNG + SVG.
+5. Figures saved as PNG + SVG by default (--formats all adds PDF).
 6. `--step plot` runs on its own (reads files from disk).
 7. Per-bin counting done with pysam on the indexed BAM instead of
    bedtools coverage (which loaded the whole BAM into memory -> OOM kill).
@@ -55,7 +55,7 @@ Usage
     sbatch chrom_profile.sh --mask-level 5                 # use rnaseh_artifacts_5x.bed
     sbatch chrom_profile.sh --mask-level none,5,10         # compare levels (+ overlay plot)
     sbatch chrom_profile.sh --mask-level 10,10ext3         # plain vs two-threshold mask
-    sbatch chrom_profile.sh --formats png,svg              # add SVG (default: PNG only)
+    sbatch chrom_profile.sh --formats png                  # PNG only (default: png,svg)
     sbatch chrom_profile.sh --formats all                  # PNG + SVG + PDF
     sbatch chrom_profile.sh --step plot --font-size 16     # bigger text (replot only)
     python chrom_profile.py --step all

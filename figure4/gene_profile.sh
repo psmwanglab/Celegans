@@ -39,13 +39,15 @@
 #   --tss annot|janes|groseq    gene ends:
 #        annot  = gene file (default)
 #        janes  = 5' end from Jänes et al. 2018 (TSS_FILE); outputs get _jtss
-#        groseq = BOTH TSS and TES from rloop_gene_rank.sh (GRO-seq-optimised; ENDS_FILE);
+#        groseq = BOTH TSS and TES from rloop_gene_rank.sh (ENDS_FILE; ends from optimise_genes:
+#                 TSS = Jänes where available, else GRO-seq; TES = GRO-seq);
 #                 outputs get _gends. Promoter/terminal windows, metagene and TSS/TES
 #                 profiles all use these ends, so they match the R-loop gene ranking.
 #   --ends-file PATH            with --tss groseq: another <label>_genes_all.tsv
 #                               (default ENDS_FILE below = the m10ext3 run)
 #   --ends-require tss|tes|both with --tss groseq: only genes whose TSS / TES / both ends
-#                               came from GRO-seq (default none = all genes); names get _req<x>
+#                               have source 'groseq' (default none = all genes); names get _req<x>.
+#                               NOTE: Jänes-TSS genes have tss_source 'janes', so tss/both drop them
 #   --tss-missing drop|keep     with --tss janes: drop (default) or keep genes lacking a Jänes TSS
 #
 #   --groups-from groseq        split genes by GRO-seq transcription level (silent/low/medium/high)

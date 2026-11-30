@@ -43,22 +43,26 @@
 #   --hist                 add a log2(untreated/treated) histogram panel (default: scatter only;
 #                          the numbers are always in the title and the log)
 #   Ascaris-like look:  --unit peaks --peaks FILE --norm cpm --axes linear --x untreated --style points
-#   --mask-level 10 (DEFAULT) | 5 | none
+#   --mask-level 10ext3 (DEFAULT) | 10 | 5 | none
 #        reads inside misfiles/rnaseh_artifacts_<level>x.bed are removed from BOTH BAMs first
-#        (masked BAMs saved in masked_bam/); peak calling AND read counting use the masked BAMs.
-#        Outputs then go to the subfolder m<level>/. 'none' = original BAMs.
+#        (10ext3 -> rnaseh_artifacts_10x_ext3x.bed, the two-threshold mask used by the other
+#        figure-4 scripts). Masked BAMs saved in masked_bam/; peak calling AND read counting use
+#        the masked BAMs. Outputs then go to the subfolder m<level>/ (e.g. m10ext3/). 'none' = original BAMs.
 #   sbatch validation_scatter.sh --min-reads 20           # stricter noise filter (default 10)
 #   sbatch validation_scatter.sh --formats all            # PNG + SVG + PDF (default PNG + SVG)
 #   sbatch validation_scatter.sh --exclude '^21ur-,^mir-' # gene names removed (--unit genes)
 #
 # Outputs: analysis_output/validation_scatter/
-#   m10/masked_bam/<bam>_m10.bam (+ .bai)  masked BAMs (reused if newer than BAM and mask)
-#   m10/peaks/celegans_embryo_untreated_m10_rnasehctrl_broad_peaks.broadPeak (+ MACS3 files, log)
-#   celegans_embryo_validation_scatter_peaks_rnasehctrl_broad.png / .tsv  (one row per peak; the tag
-#     changes with --peak-control / --peak-mode, e.g. _peaks_nonectrl_broad, so runs don't overwrite)
-#   celegans_embryo_validation_scatter_bins_1kb.png / .tsv
-#   celegans_embryo_validation_scatter_genes.png / .tsv
-#   with --mask-level 10 (default) everything is in the subfolder m10/ (peaks in m10/peaks/)
+#   m10ext3/masked_bam/<bam>_m10ext3.bam (+ .bai)  masked BAMs (reused if newer than BAM and mask)
+#   m10ext3/peaks/celegans_embryo_untreated_m10ext3_rnasehctrl_broad_q0.05_peaks.broadPeak (+ MACS3 files, log)
+#   celegans_embryo_validation_scatter_peaks_rnasehctrl_broad_q0.05_linear_xuntr.png / .tsv
+#     (one row per peak; the tag changes with --peak-control / --peak-mode / --qvalue, so runs
+#     don't overwrite, and a new --qvalue always calls new peaks)
+#   celegans_embryo_validation_scatter_bins_1kb_linear_xuntr.png / .tsv
+#   celegans_embryo_validation_scatter_genes_linear_xuntr.png / .tsv
+#   File-name suffixes from the plot options: _cpm (--norm cpm), _linear (--axes linear, default),
+#   _xuntr (--x untreated, default), _hist (--hist)
+#   with --mask-level 10ext3 (default) everything is in the subfolder m10ext3/ (peaks in m10ext3/peaks/)
 # =============================================================================
 
 set -euo pipefail
@@ -83,7 +87,8 @@ OUTDIR=/nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans/analysis_out
 # ---------------------------- Arguments (defaults) --------------------------
 UNIT="peaks"
 BIN="1kb"
-MASK_LEVEL="10"            # artefact mask applied to the BAMs before peak calling ('none' = off)
+MASK_LEVEL="10ext3"        # artefact mask applied to the BAMs before peak calling ('none' = off);
+                           # 10ext3 = rnaseh_artifacts_10x_ext3x.bed, the mask used by the other figure-4 scripts
 MIN_READS="10"
 FORMATS="png,svg"          # project rule: every plot as PNG + SVG
 EXCLUDE='^21ur-'
@@ -155,12 +160,23 @@ fi
 MASK_BED=""
 MTAG=""
 if [[ "${MASK_LEVEL,,}" != "none" ]]; then
-    L="${MASK_LEVEL%x}"
-    [[ "$L" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "ERROR: --mask-level must be a number or none" >&2; exit 1; }
-    MASK_BED="$MASK_DIR/rnaseh_artifacts_${L}x.bed"
-    [[ -f "$MASK_BED" ]] || { echo "ERROR: $MASK_BED not found — run: sbatch signal_filter.sh --fold $L" >&2; exit 1; }
-    MTAG="_m${L}"
-    OUTDIR="$OUTDIR/m${L}"      # masked results kept apart from unmasked ones
+    # Accepted: 10 | 10x | 10ext3 | 10x_ext3x   (same rule as chrom_profile.sh / gene_profile.sh)
+    if [[ "${MASK_LEVEL,,}" =~ ^([0-9]+(\.[0-9]+)?)x?(_?ext([0-9]+(\.[0-9]+)?)x?)?$ ]]; then
+        F=$(printf '%g' "${BASH_REMATCH[1]}")          # %g = Python's :g (10.0 -> 10)
+        E="${BASH_REMATCH[4]}"
+    else
+        echo "ERROR: --mask-level '$MASK_LEVEL' not understood (e.g. 10, 10ext3 or none)" >&2; exit 1
+    fi
+    TAG="${F}x"; LTAG="${F}"; MAKE="sbatch signal_filter.sh --fold $F"
+    if [[ -n "$E" ]]; then
+        E=$(printf '%g' "$E")
+        TAG="${TAG}_ext${E}x"; LTAG="${LTAG}ext${E}"; MAKE="$MAKE --extend-fold $E"
+    fi
+    MASK_BED="$MASK_DIR/rnaseh_artifacts_${TAG}.bed"
+    [[ -f "$MASK_BED" ]] || { echo "ERROR: $MASK_BED not found — run: $MAKE" >&2; exit 1; }
+    echo "[Check] mask level $TAG: $MASK_BED" >&2
+    MTAG="_m${LTAG}"            # e.g. _m10 or _m10ext3
+    OUTDIR="$OUTDIR/m${LTAG}"   # masked results kept apart from unmasked ones
 fi
 mkdir -p "$OUTDIR"
 
@@ -169,7 +185,7 @@ mkdir -p "$OUTDIR"
 # (genome minus masked intervals) and let samtools keep reads overlapping it.
 if [[ -n "$MASK_BED" ]]; then
     MBAMDIR="$OUTDIR/masked_bam"; mkdir -p "$MBAMDIR"
-    KEEP="$MBAMDIR/keep_outside_rnaseh_artifacts_${L}x.bed"
+    KEEP="$MBAMDIR/keep_outside_rnaseh_artifacts_${TAG}.bed"
     "$PYTHON" - "$MASK_BED" "$GENOME" "$KEEP" <<'PYEOF'
 import sys, pandas as pd
 mask, genome, out = sys.argv[1:]
@@ -237,7 +253,7 @@ if [[ "${UNIT,,}" == *peaks* && -z "$PEAKS" ]]; then
     echo "[peaks] macs3 via module '$MACS3_MODULE': $MV" >&2
     PEAKDIR="$OUTDIR/peaks"
     mkdir -p "$PEAKDIR"
-    PNAME="celegans_embryo_untreated${MTAG}_${PEAK_CONTROL}ctrl_${PEAK_MODE}"
+    PNAME="celegans_embryo_untreated${MTAG}_${PEAK_CONTROL}ctrl_${PEAK_MODE}_q${QVALUE}"
     EXT=$([[ "$PEAK_MODE" == broad ]] && echo broadPeak || echo narrowPeak)
     PEAKS="$PEAKDIR/${PNAME}_peaks.${EXT}"
     if [[ -s "$PEAKS" && "$RECALL" == "no" && "$PEAKS" -nt "$UNTREATED_BAM" ]]; then
@@ -262,7 +278,7 @@ fi
 if [[ -n "$PEAKS" ]]; then
     PEAK_ARGS=(--peaks "$PEAKS")
     # tag plot names with how the peaks were made (own file: its name without extension)
-    if [[ -n "${PNAME:-}" ]]; then PEAK_ARGS+=(--peak-tag "${PEAK_CONTROL}ctrl_${PEAK_MODE}")
+    if [[ -n "${PNAME:-}" ]]; then PEAK_ARGS+=(--peak-tag "${PEAK_CONTROL}ctrl_${PEAK_MODE}_q${QVALUE}")
     else PT=$(basename "$PEAKS"); PEAK_ARGS+=(--peak-tag "${PT%%.*}"); fi
 fi
 

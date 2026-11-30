@@ -29,6 +29,11 @@ OUT=$CE/analysis_output/optimised_genes/celegans_embryo_genes_opt
 CHROM_SIZES=/nfs/home/pmaharj1/UTK0146/Prabal/genome/C.elegans/ce11.chrom.size
 UCSC=$HOME/software/ucsc            # bedToBigBed is downloaded here if missing
 
+# conda env bin/ first on PATH so samtools is found (same setup as the other wrappers)
+module load anaconda3/
+export PATH="$(dirname "$PYTHON"):$PATH"
+command -v samtools >/dev/null || { echo "ERROR: samtools not on PATH (looked in $(dirname "$PYTHON"))" >&2; exit 1; }
+
 # check inputs exist before running
 for F in "$SCRIPT" "$GENES" "$JANES" "$GROSEQ" "$CHROM_SIZES"; do
     [[ -s "$F" ]] || { echo "ERROR: not found: $F" >&2; exit 1; }

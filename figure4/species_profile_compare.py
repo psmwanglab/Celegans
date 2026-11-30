@@ -61,7 +61,7 @@ Usage
 -----
     sbatch species_profile_compare.sh
     sbatch species_profile_compare.sh --scale zscore
-    sbatch species_profile_compare.sh --ce-label celegans_embryo_maskRH10x
+    sbatch species_profile_compare.sh --ce-file /path/100bin_coverage_celegans_embryo_maskRH10x.norm.tsv
     sbatch species_profile_compare.sh --font-size 16
     sbatch species_profile_compare.sh --chroms X       # sex chromosomes only
     sbatch species_profile_compare.sh --chroms all     # autosomes + X together

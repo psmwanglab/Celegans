@@ -20,7 +20,8 @@
 #   2. process  : trim -> align to ce11 -> BAM       -> sbatch groseq_process.sh --step process
 #   3. counts   : per-gene sense counts, RPKM, groups -> sbatch groseq_process.sh --step counts
 #   (--step all = process + counts; download never runs in SLURM)
-#   Gene TSSs/TESs are called from GRO-seq by rloop_gene_rank.py (no GRO-cap needed).
+#   Gene TSSs/TESs are refined by optimise_genes.py (TSS: Jänes et al. 2018 first, else the
+#   GRO-seq walk; TES: GRO-seq walk) using the BAM made here (no GRO-cap needed).
 #
 # Trimming follows the paper's Methods: adapters TGGAATTCTCGGGTGCCAAGG and poly-A,
 # overlap >= 15, error 0.1, keep reads >= 30 nt, then trim to 30 nt. The paper

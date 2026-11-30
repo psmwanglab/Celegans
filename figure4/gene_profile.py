@@ -44,13 +44,16 @@ Gene ends (--tss)
   annot  : 5' and 3' ends from the gene file (default).
   janes  : 5' end = experimental TSS from Jänes et al. 2018 (eLife); 3' end annotated.
   groseq : BOTH ends from rloop_gene_rank.py (<label>_genes_all.tsv, or its
-           _genes_optimised.bed): TSS = start of sense GRO-seq signal, TES = end of
-           GRO-seq read-through (Kruesi et al. 2013 GRO-seq, SRR639126). Every window
+           _genes_optimised.bed), which carries the ends made by optimise_genes.py:
+           TSS = Jänes et al. 2018 TSS where one exists, otherwise the start of sense
+           GRO-seq signal; TES = end of GRO-seq read-through (Kruesi et al. 2013
+           GRO-seq, SRR639126). The tss_source column says which. Every window
            (promoter = TSS +/- 2 kb, terminal = TES +/- 2 kb, gene body, extended),
            the metagene and the TSS/TES-centred profiles then use these ends, so the
            profiles match the gene ranking. Outputs get _gends.
            --ends-require tss|tes|both keeps only genes whose TSS / TES / both ends
-           were actually set by GRO-seq (default none = all genes; silent and operon
+           have source 'groseq' (default none = all genes). NOTE: genes whose TSS came
+           from Jänes have tss_source 'janes', so 'tss' / 'both' EXCLUDE them (silent and operon
            genes then keep annotated ends, as in rloop_gene_rank.py).
 
 Usage
