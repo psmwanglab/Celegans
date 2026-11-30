@@ -15,14 +15,19 @@ What it does
    (same rule as groseq_counts.py).
 4. Normalizes to CPM (counts per million nuclear reads; chrM / unplaced reads are
    not counted, so they cannot distort the scale).
-5. Writes two bigWigs:
-       <out>_plus.bw    transcription on the + strand (positive values)
-       <out>_minus.bw   transcription on the - strand (NEGATIVE values, so the two
-                        strands sit above / below zero when overlaid, as in GRO-seq
-                        browser figures, e.g. Core et al. 2008 Science)
+5. Writes two bigWigs, both with POSITIVE values (so any 0-to-N browser scale shows
+   them; the strand is told apart by name and colour):
+       <out>_plus.bw    transcription on the + strand
+       <out>_minus.bw   transcription on the - strand
+   Use --negative-minus to store the - strand as negative values instead (strands
+   above / below zero when overlaid, as in Core et al. 2008 Science); then the
+   browser scale must include negative numbers.
+6. Writes <out>_tracks.txt: ready-to-paste UCSC custom-track lines with display
+   settings that make the signal visible (auto-scale, 'maximum' windowing so peaks are
+   not averaged away when zoomed out, light smoothing, blue + / red - colours).
 
 Inputs : one indexed BAM (groseq_process.sh: groseq/bam/<sample>.bam + .bai)
-Outputs: <out>_plus.bw, <out>_minus.bw
+Outputs: <out>_plus.bw, <out>_minus.bw, <out>_tracks.txt
 Needs  : pysam, pyBigWig, numpy (all in the 'project' conda env)
 
 Usage
@@ -118,6 +123,29 @@ def write_bigwig(path, lengths, bins, which, scale, sign, bin_bp):
     print(f"    Saved: {path} | bases covered {s['nBasesCovered']:,d}")
 
 
+def write_track_lines(path, name, url_base, minus_negative):
+    """
+    UCSC custom-track lines for the two bigWigs. Settings chosen so the signal shows:
+      autoScale=on              y-axis fits the data in view (CPM values are small)
+      windowingFunction         'maximum' keeps peaks when many bins share one pixel
+                                ('minimum' for a negative - strand, whose peaks are < 0)
+      smoothingWindow=2         light smoothing of the 10 bp bins
+    """
+    url = url_base.rstrip("/") + "/"
+    minus_win = "minimum" if minus_negative else "maximum"
+    lines = [
+        f'track type=bigWig name="{name}_plus" description="GRO-seq {name} + strand (CPM)" '
+        f'color=0,0,255 autoScale=on alwaysZero=on windowingFunction=maximum '
+        f'smoothingWindow=2 visibility=full bigDataUrl={url}{name}_plus.bw',
+        f'track type=bigWig name="{name}_minus" description="GRO-seq {name} - strand (CPM)" '
+        f'color=255,0,0 autoScale=on alwaysZero=on windowingFunction={minus_win} '
+        f'smoothingWindow=2 visibility=full bigDataUrl={url}{name}_minus.bw',
+    ]
+    with open(path, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(f"    Saved: {path} (paste into UCSC > My Data > Custom Tracks)")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="GRO-seq BAM -> strand-specific CPM bigWigs")
     ap.add_argument("--bam", required=True, help="indexed GRO-seq BAM")
@@ -125,6 +153,10 @@ if __name__ == "__main__":
     ap.add_argument("--bin", type=int, default=10, help="bin size in bp (default 10)")
     ap.add_argument("--genes", default=None,
                     help="gene BED6 for the strand check (recommended)")
+    ap.add_argument("--negative-minus", action="store_true",
+                    help="store the - strand as negative values (default: positive)")
+    ap.add_argument("--url", default="https://YOUR_WEB_FOLDER",
+                    help="web folder holding the .bw files, used in <out>_tracks.txt")
     a = ap.parse_args()
     assert os.path.exists(a.bam), f"BAM not found: {a.bam}"
     assert 1 <= a.bin <= 1000, "--bin should be 1-1000 bp"
@@ -149,6 +181,14 @@ if __name__ == "__main__":
 
     scale = 1e6 / total                       # counts -> CPM
     print(f"[3] Writing bigWigs (CPM: 1 read = {scale:.4f})")
+    # --- Checkpoint: typical signal height, to choose a browser scale by hand
+    nz = np.concatenate([np.concatenate([p[p > 0], m[m > 0]]) for p, m in bins.values()])
+    q50, q99 = np.percentile(nz, [50, 99]) * scale
+    print(f"    non-empty bins: median {q50:.3f} CPM | 99th percentile {q99:.3f} CPM "
+          f"(a fixed browser range of 0 to ~{q99:.1f} shows most peaks)")
+    minus_sign = -1 if a.negative_minus else +1
     write_bigwig(f"{a.out}_plus.bw", lengths, bins, 0, scale, +1, a.bin)
-    write_bigwig(f"{a.out}_minus.bw", lengths, bins, 1, scale, -1, a.bin)
+    write_bigwig(f"{a.out}_minus.bw", lengths, bins, 1, scale, minus_sign, a.bin)
+    write_track_lines(f"{a.out}_tracks.txt", os.path.basename(a.out), a.url,
+                      a.negative_minus)
     print("Done.")
