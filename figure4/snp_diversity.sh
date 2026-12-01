@@ -21,7 +21,10 @@
 # Run on a COMPUTE node (sbatch); download the VCF first on a login node:
 #   cd $CE/snp_data && wget <CaeNDR hard-filter isotype VCF URL> (see VCF below)
 # Usage:
-#   sbatch snp_diversity.sh
+#   sbatch snp_diversity.sh                  # 15 kb windows (default)
+#   sbatch snp_diversity.sh --window 10000   # other window size, in bp (whole kb)
+# Window = the small fixed windows SNPs are counted in (bedGraph); the 100-bin
+# chromosome profile is then built from these windows, as before.
 # =============================================================================
 set -euo pipefail
 echo "Job started: $(date) | Node: $(hostname) | Job ID: ${SLURM_JOB_ID:-not_slurm}" >&2
@@ -35,6 +38,19 @@ SIZES=/nfs/home/pmaharj1/UTK0146/Prabal/genome/C.elegans/ce11.chrom.size
 LABEL=WI_20261101                                           # all wild isotypes, CaeNDR release
 OUTDIR=$CE/analysis_output/snp_diversity
 THREADS=${SLURM_NTASKS_PER_NODE:-4}
+
+# ---------- arguments ----------
+WINDOW=15000                                # window size in bp
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --window) WINDOW="${2:?--window needs a number of bp, e.g. 15000}"; shift 2 ;;
+        *) echo "ERROR: unknown option '$1' (use --window)" >&2; exit 1 ;;
+    esac
+done
+# --- Validation: whole kb between 1 and 1000 kb (file names use kb)
+[[ "$WINDOW" =~ ^[0-9]+$ ]] && (( WINDOW >= 1000 && WINDOW <= 1000000 && WINDOW % 1000 == 0 )) \
+    || { echo "ERROR: --window must be whole kb in bp, 1000-1000000 (got '$WINDOW')" >&2; exit 1; }
+WTAG=$((WINDOW / 1000))kb                   # e.g. 15kb, used in file names
 
 module load bcftools/1.19-gcc
 echo "[Check] $(bcftools --version | head -1)" >&2
@@ -73,20 +89,20 @@ echo "[Check] $N_SNPS SNPs in the table; first lines:" >&2
 
 # ---------- 2. windows: segregating sites and pi ----------
 echo "[2] snp_diversity.py ($(date +%H:%M))" >&2
-"$PYTHON" "$SCRIPTS/snp_diversity.py" --table "$TABLE" --sizes "$SIZES" --out "$OUTDIR/$LABEL" --window 10000
+"$PYTHON" "$SCRIPTS/snp_diversity.py" --table "$TABLE" --sizes "$SIZES" --out "$OUTDIR/$LABEL" --window "$WINDOW"
 
 # ---------- 3. 100-bin profiles (same bins as chrom_profile / gc_content) ----------
 echo "[3] 100-bin profiles ($(date +%H:%M))" >&2
-"$PYTHON" "$SCRIPTS/snp_density.py" --bedgraph "$OUTDIR/${LABEL}_segsites_10kb.bedgraph" --sizes "$SIZES" \
-    --out "$OUTDIR/${LABEL}_segsites" --label "Segregating sites, $NSTRAINS wild strains" \
+"$PYTHON" "$SCRIPTS/snp_density.py" --bedgraph "$OUTDIR/${LABEL}_segsites_${WTAG}.bedgraph" --sizes "$SIZES" \
+    --out "$OUTDIR/${LABEL}_segsites_${WTAG}" --label "Segregating sites, $NSTRAINS wild strains" \
     --measure "Segregating sites" --per 100000
-"$PYTHON" "$SCRIPTS/snp_density.py" --bedgraph "$OUTDIR/${LABEL}_pi_10kb.bedgraph" --sizes "$SIZES" \
-    --out "$OUTDIR/${LABEL}_pi" --label "Nucleotide diversity (pi), $NSTRAINS wild strains" \
+"$PYTHON" "$SCRIPTS/snp_density.py" --bedgraph "$OUTDIR/${LABEL}_pi_${WTAG}.bedgraph" --sizes "$SIZES" \
+    --out "$OUTDIR/${LABEL}_pi_${WTAG}" --label "Nucleotide diversity (pi), $NSTRAINS wild strains" \
     --measure "Pairwise differences" --per 1000
 
 # --- Validation: outputs exist
-for F in "$OUTDIR/${LABEL}_segsites_bins100.png" "$OUTDIR/${LABEL}_pi_bins100.png" \
-         "$OUTDIR/${LABEL}_pi_bins100.tsv"; do
+for F in "$OUTDIR/${LABEL}_segsites_${WTAG}_bins100.png" "$OUTDIR/${LABEL}_pi_${WTAG}_bins100.png" \
+         "$OUTDIR/${LABEL}_pi_${WTAG}_bins100.tsv"; do
     [[ -s "$F" ]] || { echo "ERROR: $F not written" >&2; exit 1; }
 done
 echo "Done: $(date)" >&2
