@@ -494,8 +494,11 @@ if __name__ == "__main__":
     log2 = lambda v: np.log2(np.clip(v, 1e-3, None))                     # 0 = background
     fig, axes = plt.subplots(2, 2, figsize=(12, 8), sharey=True)
     rows = []
-    for col, (anchor, classes) in enumerate([("TSS", ["tss_only", "tss_tes_both"]),
-                                             ("TES", ["tes_only", "tss_tes_both"])]):
+    # Only the single-end classes are drawn: tss_only at the TSS, tes_only at the TES.
+    # (tss_tes_both genes are left out of the profile so each panel shows one clean group;
+    #  they are still in _genes_all.tsv, the class BEDs and the _genes.bb track.)
+    for col, (anchor, classes) in enumerate([("TSS", ["tss_only"]),
+                                             ("TES", ["tes_only"])]):
         for r, (lib, sig) in enumerate([("untreated", U10), ("RNase H-treated", T10)]):
             ax = axes[r, col]
             for cls in classes:
