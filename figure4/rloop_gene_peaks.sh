@@ -23,7 +23,13 @@
 #   sbatch rloop_gene_peaks.sh                       # broad peaks, q < 0.05
 #   sbatch rloop_gene_peaks.sh --narrow              # narrow peaks (with MACS3 summits)
 #   sbatch rloop_gene_peaks.sh --q 0.01              # stricter q-value cut-off
-#   sbatch rloop_gene_peaks.sh --extsize 300         # single-end only: fragment length (bp)
+#   sbatch rloop_gene_peaks.sh --extsize 1000        # single-end only: fragment length (bp)
+#   sbatch rloop_gene_peaks.sh --keep-dup all        # keep reads with identical starts
+#   sbatch rloop_gene_peaks.sh --broad-cutoff 0.1    # broad mode: looser cut-off for extending
+# For DRIP (restriction fragments, kb-long, many reads starting at the same cut site),
+# broad, low enrichment is called better with e.g.:
+#   sbatch rloop_gene_peaks.sh --extsize 1000 --keep-dup all --q 0.05 --broad-cutoff 0.1
+# Every setting is in the output names, so runs with different settings do not overwrite.
 #   sbatch rloop_gene_peaks.sh --promoter -500,1500 --terminal -1000,2000   # other regions (bp)
 # =============================================================================
 set -euo pipefail
@@ -47,6 +53,8 @@ TERMINAL="-2000,2000"
 MODE=broad                                   # broad (default) or narrow
 QVAL=0.05                                    # MACS3 q-value cut-off
 EXTSIZE=250                                  # single-end: reads extended to this length (bp)
+KEEPDUP=1                                    # 1 = one read per start position; all = keep all
+BCUT=""                                      # broad-cutoff; empty = same as --q
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --promoter) PROMOTER="${2:?--promoter needs up,down in bp}"; shift 2 ;;
@@ -54,11 +62,16 @@ while [[ $# -gt 0 ]]; do
         --narrow)   MODE=narrow; shift 1 ;;
         --q)        QVAL="${2:?--q needs a value, e.g. 0.01}"; shift 2 ;;
         --extsize)  EXTSIZE="${2:?--extsize needs bp, e.g. 250}"; shift 2 ;;
-        *) echo "ERROR: unknown option '$1' (use --promoter, --terminal, --narrow, --q, --extsize)" >&2; exit 1 ;;
+        --keep-dup) KEEPDUP="${2:?--keep-dup needs 1 or all}"; shift 2 ;;
+        --broad-cutoff) BCUT="${2:?--broad-cutoff needs a value, e.g. 0.1}"; shift 2 ;;
+        *) echo "ERROR: unknown option '$1' (use --promoter, --terminal, --narrow, --q, --extsize, --keep-dup, --broad-cutoff)" >&2; exit 1 ;;
     esac
 done
 [[ "$QVAL" =~ ^0?\.[0-9]+$ ]] || { echo "ERROR: --q must be a number below 1, e.g. 0.05 (got '$QVAL')" >&2; exit 1; }
 [[ "$EXTSIZE" =~ ^[0-9]+$ ]] || { echo "ERROR: --extsize must be a whole number of bp" >&2; exit 1; }
+[[ "$KEEPDUP" == 1 || "$KEEPDUP" == all ]] || { echo "ERROR: --keep-dup must be 1 or all" >&2; exit 1; }
+BCUT=${BCUT:-$QVAL}
+[[ "$BCUT" =~ ^0?\.[0-9]+$ ]] || { echo "ERROR: --broad-cutoff must be a number below 1" >&2; exit 1; }
 for R in "$PROMOTER" "$TERMINAL"; do
     [[ "$R" =~ ^-?[0-9]+,-?[0-9]+$ ]] || { echo "ERROR: region '$R' must look like -1000,2000" >&2; exit 1; }
 done
@@ -89,10 +102,15 @@ if [[ $(samtools view -c -f 1 "$UNTREATED" chrI:1-2000000) -gt 0 ]]; then FMT=BA
 echo "[Check] inputs OK | MACS3 $MODE, q < $QVAL, format $FMT | promoter $PROMOTER | terminal $TERMINAL | output $OUT" >&2
 
 # ---------- 1. MACS3 ----------
-MACSDIR=$(dirname "$OUT")/macs3_${MODE}_q${QVAL}
+# settings tag, e.g. broad_q0.05_b0.1_ext1000_dupall (used for the MACS3 folder and all outputs)
+TAG=${MODE}_q${QVAL}
+[[ "$MODE" == broad ]] && TAG+=_b${BCUT}
+[[ "$FMT" == BAM ]] && TAG+=_ext${EXTSIZE}
+TAG+=_dup${KEEPDUP}
+MACSDIR=$(dirname "$OUT")/macs3_${TAG}
 NAME=$(basename "$OUT")
 EXTRA=()
-[[ "$MODE" == broad ]] && EXTRA=(--broad --broad-cutoff "$QVAL")
+[[ "$MODE" == broad ]] && EXTRA=(--broad --broad-cutoff "$BCUT")
 # single-end: no fragment-size model. DRIP fragments come from restriction digestion, so
 # the +/- strand shift MACS3 models for ChIP-seq is often absent and the model fails;
 # reads are extended to a fixed length instead. Paired-end (BAMPE) uses real fragments.
@@ -100,7 +118,7 @@ EXTRA=()
 echo "[1] macs3 callpeak ($(date +%H:%M))" >&2
 # -g ce : C. elegans effective genome size;  --keep-dup 1 : one read per position (PCR duplicates)
 macs3 callpeak -t "$UNTREATED" -c "$TREATED" -f "$FMT" -g ce -n "$NAME" --outdir "$MACSDIR" \
-    -q "$QVAL" --keep-dup 1 ${EXTRA[@]+"${EXTRA[@]}"} 2> "$MACSDIR.log" || { echo "ERROR: macs3 failed — see $MACSDIR.log" >&2; tail -5 "$MACSDIR.log" >&2; exit 1; }
+    -q "$QVAL" --keep-dup "$KEEPDUP" ${EXTRA[@]+"${EXTRA[@]}"} 2> "$MACSDIR.log" || { echo "ERROR: macs3 failed — see $MACSDIR.log" >&2; tail -5 "$MACSDIR.log" >&2; exit 1; }
 PEAKS=$MACSDIR/${NAME}_peaks.${MODE}Peak
 # --- Validation: MACS3 wrote peaks
 [[ -s "$PEAKS" ]] || { echo "ERROR: no peaks file $PEAKS (see $MACSDIR.log)" >&2; exit 1; }
@@ -109,7 +127,7 @@ grep -E "fragment size|tag size|total tags" "$MACSDIR.log" | head -6 >&2 || true
 
 # ---------- 2. genes, ranks, controls, figures ----------
 echo "[2] rloop_gene_peaks.py ($(date +%H:%M))" >&2
-OUT=${OUT}_${MODE}                            # outputs tagged by peak mode
+OUT=${OUT}_${TAG}                             # outputs tagged by all MACS3 settings
 "$PYTHON" "$SCRIPT" --untreated "$UNTREATED" --treated "$TREATED" --mask "$MASK" --genes "$GENES" \
     --peaks "$PEAKS" --out "$OUT" --promoter="$PROMOTER" --terminal="$TERMINAL"
 
@@ -143,5 +161,5 @@ cut -f1,2 "$CHROM_SIZES" | LC_ALL=C sort -k1,1 > "$SIZES"
 "$BEDTOBIGBED" -type=bed9 "$BED9" "$SIZES" "${OUT}_peaks.bb"
 [[ -s "${OUT}_peaks.bb" ]] || { echo "ERROR: ${OUT}_peaks.bb not written" >&2; exit 1; }
 echo "[Check] ${OUT}_peaks.bb: $(wc -l < "$BED9") peaks ($(du -h "${OUT}_peaks.bb" | cut -f1))" >&2
-echo "        UCSC track line: track type=bigBed name=\"Rloop_peaks_${MODE}\" itemRgb=on useScore=1 bigDataUrl=<URL>/$(basename "${OUT}_peaks.bb")" >&2
+echo "        UCSC track line: track type=bigBed name=\"Rloop_peaks_${TAG}\" itemRgb=on useScore=1 bigDataUrl=<URL>/$(basename "${OUT}_peaks.bb")" >&2
 echo "Done: $(date)" >&2
