@@ -1,0 +1,44 @@
+#!/bin/bash
+# =============================================================================
+# go_rloop.sh — GO / KEGG enrichment of R-loop genes (g:Profiler web service)
+#   Needs INTERNET, which compute nodes usually lack: run on the LOGIN node with bash
+#   (not sbatch). It is light: a few web requests, < 1 GB, ~1-2 min.
+# Usage:
+#   bash go_rloop.sh                                # all genes as background (default)
+#   bash go_rloop.sh --background expressed         # expressed genes (GRO-seq >= 10 reads)
+#   bash go_rloop.sh --genes <other>_genes_all.tsv
+# One-time setup:  pip install --user gprofiler-official
+# Outputs: analysis_output/rloop_gene_peaks/GO/<run name>_GO_<background>_*.tsv / _dotplot.png/.svg
+# =============================================================================
+set -euo pipefail
+
+CE=/nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans
+SCRIPT_DIR=$CE/analysis_script/newscripts/figure4
+PYTHON=python3
+GENES=$CE/analysis_output/rloop_gene_peaks/celegans_embryo_m10ext3_s300_g1000_l500_sc1.5_d1_r2_opt_genes_all.tsv
+OUTDIR=$CE/analysis_output/rloop_gene_peaks/GO
+BACKGROUND=all
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --genes)      GENES="${2:?}"; shift 2 ;;
+        --background) BACKGROUND="${2:?all or expressed}"; shift 2 ;;
+        *) echo "ERROR: unknown option '$1' (use --genes --background)" >&2; exit 1 ;;
+    esac
+done
+
+# --- Validation: input, python package, internet
+[[ -s "$GENES" ]] || { echo "ERROR: missing or empty: $GENES (run rloop_gene_peaks.sh first)" >&2; exit 1; }
+"$PYTHON" -c "import gprofiler" 2>/dev/null || {
+    echo "ERROR: gprofiler-official not installed. Run: pip install --user gprofiler-official" >&2; exit 1; }
+curl -s --max-time 10 -o /dev/null https://biit.cs.ut.ee/gprofiler/ || {
+    echo "ERROR: cannot reach g:Profiler — run this on the login node (compute nodes have no internet)" >&2; exit 1; }
+echo "[$(date +%H:%M:%S)] $($PYTHON --version 2>&1) | gprofiler-official $($PYTHON -c 'import importlib.metadata as m; print(m.version("gprofiler-official"))')" >&2
+
+mkdir -p "$OUTDIR"
+NAME=$(basename "${GENES%_genes_all.tsv}")
+OUT=$OUTDIR/${NAME}_GO_${BACKGROUND}
+"$PYTHON" "$SCRIPT_DIR/go_rloop.py" --genes "$GENES" --out "$OUT" --background "$BACKGROUND"
+
+[[ -s "${OUT}_all.tsv" ]] || { echo "ERROR: ${OUT}_all.tsv not written" >&2; exit 1; }
+echo "[$(date +%H:%M:%S)] Done: ${OUT}_*" >&2
