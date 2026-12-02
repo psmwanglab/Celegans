@@ -59,10 +59,12 @@ Steps
               sit above their controls in the untreated row and close to them after
               RNase H.
 [8] genomic   where the R-loop peaks lie: every 100 bp of the genome gets one label,
-    location  promoter > terminal > gene body > intergenic (first match wins, using the
-              same promoter / terminal windows as [4] and TSS..TES as the gene body).
-              Pie 1 = peak base pairs per label; pie 2 = the whole (unmasked) genome per
-              label, i.e. what you would expect by chance. Enrichment = pie 1 / pie 2.
+    location  promoter > terminal > gene body > intergenic (first match wins). Narrow
+              windows of their own (--pie-promoter / --pie-terminal, default TSS / TES
+              +/-500 bp; the wide [4] windows cover most of the compact worm genome) and
+              TSS..TES as the gene body. Pie 1 = % of peaks, each counted once at its
+              summit; pie 2 = % of the (unmasked) genome per label, i.e. what you would
+              expect by chance. Enrichment = pie 1 / pie 2.
               (Same idea as the genomic distribution of DRIP peaks vs the genome in
               Sanz et al. 2016, Mol Cell, Fig. 1.)
 
@@ -391,10 +393,18 @@ if __name__ == "__main__":
                     help="promoter region around the TSS, 'up,down' in bp (default -1000,2000)")
     ap.add_argument("--terminal", default="-2000,2000",
                     help="terminal region around the TES, 'up,down' in bp (default -2000,2000)")
+    ap.add_argument("--pie-promoter", default="-500,500",
+                    help="promoter for the location pie only, 'up,down' bp around the TSS (default -500,500)")
+    ap.add_argument("--pie-terminal", default="-500,500",
+                    help="terminal for the location pie only, 'up,down' bp around the TES (default -500,500)")
     a = ap.parse_args()
     P_UP, P_DN = (int(x) for x in a.promoter.split(","))
     T_UP, T_DN = (int(x) for x in a.terminal.split(","))
     assert P_UP < P_DN and T_UP < T_DN, "--promoter / --terminal must be 'up,down' with up < down"
+    # narrow windows for the location pie [8] only (the wide ones above stay for the gene classes)
+    PP_UP, PP_DN = (int(x) for x in a.pie_promoter.split(","))
+    PT_UP, PT_DN = (int(x) for x in a.pie_terminal.split(","))
+    assert PP_UP < PP_DN and PT_UP < PT_DN, "--pie-promoter / --pie-terminal must be 'up,down' with up < down"
     P = dict(smooth=a.smooth, gap=a.gap, min_len=a.min_len, min_score=a.min_score,
              min_diff=a.min_diff, min_ratio=a.min_ratio)
     # --- Validation: settings fit the 100 bp bins
@@ -590,35 +600,37 @@ if __name__ == "__main__":
     print(f"[7] saved {a.out}_profile.png/.svg/.tsv")
 
     # [8] genomic location of the peaks vs the genome
-    print("[8] genomic location: promoter > terminal > gene body > intergenic (100 bp bins)")
+    # Narrow windows (--pie-promoter / --pie-terminal, default +/-500 bp) so promoter and
+    # terminal are a small part of the genome and a real preference can show.
+    # Peaks: each peak counted ONCE, by the label at its summit (strongest point), so wide
+    # peaks are not split across labels -> pie 1 = % of peaks.
+    # Genome: base pairs per label (callable bins only) -> pie 2 = % of genome = chance.
+    print(f"[8] genomic location (pie windows: promoter = TSS {PP_UP:+,d}..{PP_DN:+,d} bp, "
+          f"terminal = TES {PT_UP:+,d}..{PT_DN:+,d} bp; peaks counted by summit)")
     chrom_bins = {c: len(U10[c]) // 10 for c in CHROMS}                      # 100 bp bins
-    lab = location_labels(g, chrom_bins, P_UP, P_DN, T_UP, T_DN)
-    peak_bp = np.zeros(len(LOCATIONS))
+    lab = location_labels(g, chrom_bins, PP_UP, PP_DN, PT_UP, PT_DN)
+    peak_n = np.zeros(len(LOCATIONS))
     genome_bp = np.zeros(len(LOCATIONS))
     for c in CHROMS:
         # expected: only bins where a peak could be called (not masked), so pie 2 is fair
         callable_bins = np.isfinite(peak_bins(U10[c])) & np.isfinite(peak_bins(T10[c]))
         genome_bp += np.bincount(lab[c][callable_bins], minlength=len(LOCATIONS)) * PEAK_BIN
-        in_peak = np.zeros(chrom_bins[c], dtype=bool)
-        for st, en in peaks.loc[peaks.chrom == c, ["start", "end"]].itertuples(index=False):
-            in_peak[st // PEAK_BIN: en // PEAK_BIN] = True
-        peak_bp += np.bincount(lab[c][in_peak], minlength=len(LOCATIONS)) * PEAK_BIN
-    loc = pd.DataFrame({"location": LOCATIONS, "peak_bp": peak_bp.astype(int),
+        sb = (peaks.loc[peaks.chrom == c, "summit"].to_numpy() // PEAK_BIN).clip(0, chrom_bins[c] - 1)
+        peak_n += np.bincount(lab[c][sb], minlength=len(LOCATIONS))
+    loc = pd.DataFrame({"location": LOCATIONS, "peaks": peak_n.astype(int),
                         "genome_bp": genome_bp.astype(int)})
-    loc["peak_pct"] = 100 * loc.peak_bp / loc.peak_bp.sum()
+    loc["peak_pct"] = 100 * loc.peaks / loc.peaks.sum()
     loc["genome_pct"] = 100 * loc.genome_bp / loc.genome_bp.sum()
     loc["enrichment"] = loc.peak_pct / loc.genome_pct                      # > 1 = more than chance
-    # --- Validation: every peak base pair got exactly one label; percentages add to 100
-    width_total = int((peaks.end - peaks.start).sum())
-    print(f"    peak bp labelled: {int(peak_bp.sum()):,d} / {width_total:,d} "
-          f"({peak_bp.sum() / width_total:.1%}; < 100% only where a peak ends past the last bin)")
+    # --- Validation: every peak counted exactly once; percentages add to 100
+    assert loc.peaks.sum() == len(peaks), f"{loc.peaks.sum()} summits labelled vs {len(peaks)} peaks"
     assert abs(loc.peak_pct.sum() - 100) < 1e-6 and abs(loc.genome_pct.sum() - 100) < 1e-6
     assert (loc.genome_bp > 0).all(), "a location has no genome bp — check gene file / windows"
     print(loc.round(2).to_string(index=False))
     loc.to_csv(f"{a.out}_location.tsv", sep="\t", index=False, float_format="%.3f")
 
     fig, axes = plt.subplots(1, 2, figsize=(10, 4.8))
-    for ax, col, title in ((axes[0], "peak_bp", f"R-loop peaks\n({peak_bp.sum() / 1e6:.1f} Mb)"),
+    for ax, col, title in ((axes[0], "peaks", f"R-loop peaks, by summit\n(n = {len(peaks):,d} peaks)"),
                            (axes[1], "genome_bp", f"Genome, expected\n({genome_bp.sum() / 1e6:.1f} Mb unmasked)")):
         ax.pie(loc[col], colors=LOC_COLORS, startangle=90, counterclock=False,
                autopct="%1.1f%%", pctdistance=0.75, wedgeprops=dict(edgecolor="white", lw=1),
@@ -627,9 +639,8 @@ if __name__ == "__main__":
     axes[1].legend([f"{l} ({e:.2f}x)" for l, e in zip(loc.location, loc.enrichment)],
                    title="Location (enrichment over genome)", loc="center left",
                    bbox_to_anchor=(1.0, 0.5), frameon=False, fontsize=9, title_fontsize=9)
-    fig.suptitle(f"Genomic location of R-loop peaks (% of base pairs) | promoter = TSS "
-                 f"{P_UP:+,d}..{P_DN:+,d} bp, terminal = TES {T_UP:+,d}..{T_DN:+,d} bp, "
-                 f"gene ends: {a.ends}", fontsize=10)
+    fig.suptitle(f"Genomic location of R-loop peaks | promoter = TSS {PP_UP:+,d}..{PP_DN:+,d} bp, "
+                 f"terminal = TES {PT_UP:+,d}..{PT_DN:+,d} bp, gene ends: {a.ends}", fontsize=10)
     fig.tight_layout()
     for ext in ("png", "svg"):
         fig.savefig(f"{a.out}_location_pie.{ext}", dpi=300, bbox_inches="tight")

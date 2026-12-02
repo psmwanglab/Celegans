@@ -26,6 +26,7 @@
 #   sbatch rloop_gene_peaks.sh --smooth 500 --gap 500 --min-len 500 --min-score 1.5   # ... or chosen settings
 #   sbatch rloop_gene_peaks.sh --ends annot          # annotated gene ends (default: opt = GRO-seq-optimised)
 #   sbatch rloop_gene_peaks.sh --promoter -500,1500 --terminal -1000,2000   # other gene regions (bp)
+#   sbatch rloop_gene_peaks.sh --pie-promoter -1000,0 --pie-terminal 0,1000  # other location-pie windows
 # Every setting is in the output names, so runs with different settings do not overwrite.
 # =============================================================================
 set -euo pipefail
@@ -47,6 +48,8 @@ REF_PEAKS=""   # optional BED of reference peaks for --scan (fraction recovered)
 # ---------- arguments (defaults = the .py defaults) ----------
 PROMOTER="-1000,2000"
 TERMINAL="-2000,2000"
+PIE_PROMOTER="-500,500"                      # narrow windows for the location pie only
+PIE_TERMINAL="-500,500"
 ENDS=opt                                     # gene ends: opt (GRO-seq-optimised) or annot
 SMOOTH=500                                   # bp averaged before testing (odd x 100)
 GAP=500                                      # merge enriched stretches <= this far apart (bp)
@@ -59,6 +62,8 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --promoter)  PROMOTER="${2:?--promoter needs up,down in bp}"; shift 2 ;;
         --terminal)  TERMINAL="${2:?--terminal needs up,down in bp}"; shift 2 ;;
+        --pie-promoter) PIE_PROMOTER="${2:?--pie-promoter needs up,down in bp}"; shift 2 ;;
+        --pie-terminal) PIE_TERMINAL="${2:?--pie-terminal needs up,down in bp}"; shift 2 ;;
         --ends)      ENDS="${2:?--ends needs opt or annot}"; shift 2 ;;
         --smooth)    SMOOTH="${2:?--smooth needs bp}"; shift 2 ;;
         --gap)       GAP="${2:?--gap needs bp}"; shift 2 ;;
@@ -67,7 +72,7 @@ while [[ $# -gt 0 ]]; do
         --min-diff)  MINDIFF="${2:?--min-diff needs a number}"; shift 2 ;;
         --min-ratio) MINRATIO="${2:?--min-ratio needs a number}"; shift 2 ;;
         --scan)      SCAN=1; shift 1 ;;
-        *) echo "ERROR: unknown option '$1' (use --promoter --terminal --ends --smooth --gap --min-len --min-score --min-diff --min-ratio --scan)" >&2; exit 1 ;;
+        *) echo "ERROR: unknown option '$1' (use --promoter --terminal --pie-promoter --pie-terminal --ends --smooth --gap --min-len --min-score --min-diff --min-ratio --scan)" >&2; exit 1 ;;
     esac
 done
 # --- Validation: options have sensible forms (the .py checks the values again)
@@ -104,7 +109,8 @@ TAG=s${SMOOTH}_g${GAP}_l${MINLEN}_sc${MINSCORE}_d${MINDIFF}_r${MINRATIO}_${ENDS}
 SETTINGS=(--smooth "$SMOOTH" --gap "$GAP" --min-len "$MINLEN" --min-score "$MINSCORE"
           --min-diff "$MINDIFF" --min-ratio "$MINRATIO")
 COMMON=(--untreated "$UNTREATED" --treated "$TREATED" --mask "$MASK" --genes "$GENES"
-        --promoter="$PROMOTER" --terminal="$TERMINAL" --ends "$ENDS")
+        --promoter="$PROMOTER" --terminal="$TERMINAL" --ends "$ENDS"
+        --pie-promoter="$PIE_PROMOTER" --pie-terminal="$PIE_TERMINAL")
 
 # ---------- scan mode: try a grid of settings, then stop ----------
 if [[ "$SCAN" == 1 ]]; then
