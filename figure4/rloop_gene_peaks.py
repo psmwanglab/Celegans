@@ -58,6 +58,13 @@ Steps
               band is the 95% confidence interval across genes. Real R-loop genes should
               sit above their controls in the untreated row and close to them after
               RNase H.
+[8] genomic   where the R-loop peaks lie: every 100 bp of the genome gets one label,
+    location  promoter > terminal > gene body > intergenic (first match wins, using the
+              same promoter / terminal windows as [4] and TSS..TES as the gene body).
+              Pie 1 = peak base pairs per label; pie 2 = the whole (unmasked) genome per
+              label, i.e. what you would expect by chance. Enrichment = pie 1 / pie 2.
+              (Same idea as the genomic distribution of DRIP peaks vs the genome in
+              Sanz et al. 2016, Mol Cell, Fig. 1.)
 
 Outputs (prefix --out)
 ----------------------
@@ -70,6 +77,8 @@ Outputs (prefix --out)
   <out>_summits.png / .svg      summit-position histograms (Arial)
   <out>_profile.png / .svg      TSS / TES gene profiles: R-loop classes vs matched controls
   <out>_profile.tsv             the numbers behind the profile (mean, CI, genes per bin)
+  <out>_location_pie.png / .svg  peaks vs genome: promoter / terminal / gene body / intergenic
+  <out>_location.tsv            the numbers behind the pies (bp, %, enrichment)
 """
 
 import argparse
@@ -104,6 +113,11 @@ PROF_FLANK = 3000     # profile window: anchor +/- 3 kb
 PROF_BIN = 50         # profile bin size (bp)
 MIN_GENES = 20        # draw a profile line only with >= 20 genes
 CLASS_COLORS = {"tss_only": "#1b9e77", "tes_only": "#2c7fb8", "tss_tes_both": "#7570b3"}
+# classes whose matched controls are NOT drawn in the profile figure (still in the BEDs / .bb)
+NO_CONTROL_LINE = {"tss_only"}
+# genomic-location labels, in priority order (a 100 bp bin gets the first label that applies)
+LOCATIONS = ["promoter", "terminal", "gene body", "intergenic"]
+LOC_COLORS = ["#1b9e77", "#2c7fb8", "#fdae61", "#bdbdbd"]
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +336,34 @@ def summarise(M):
     return mean, mean - 1.96 * sem, mean + 1.96 * sem, n
 
 
+def location_labels(g, chrom_bins, p_up, p_dn, t_up, t_dn):
+    """Per chromosome: one label per 100 bp bin (index into LOCATIONS).
+
+    Bins are painted from the lowest to the highest priority, so later paints win:
+    intergenic (everywhere) -> gene body (TSS..TES) -> terminal (TES window) -> promoter
+    (TSS window). Windows are strand-aware: for a minus-strand gene 'upstream' is to the right.
+    """
+    lab = {c: np.full(n, 3, dtype=np.int8) for c, n in chrom_bins.items()}   # 3 = intergenic
+
+    def paint(chrom, lo, hi, code):
+        n = len(lab[chrom])
+        b0, b1 = max(lo, 0) // PEAK_BIN, min(-(-hi // PEAK_BIN), n)       # bins touching [lo, hi)
+        if b1 > b0:
+            lab[chrom][b0:b1] = code
+
+    def window(anchor, strand, up, dn):
+        # genomic [start, end) of the window 'up..dn' bp around anchor, 5'->3' of the gene
+        return (anchor + up, anchor + dn) if strand == "+" else (anchor - dn, anchor - up)
+
+    for r in g.itertuples():                                                 # 2 = gene body
+        paint(r.chrom, min(r.TSS, r.TES), max(r.TSS, r.TES), 2)
+    for r in g.itertuples():                                                 # 1 = terminal
+        paint(r.chrom, *window(r.TES, r.strand, t_up, t_dn), 1)
+    for r in g.itertuples():                                                 # 0 = promoter
+        paint(r.chrom, *window(r.TSS, r.strand, p_up, p_dn), 0)
+    return lab
+
+
 def bed6(s, path):
     pd.DataFrame({"chrom": s.chrom, "start": np.minimum(s.TSS, s.TES), "end": np.maximum(s.TSS, s.TES),
                   "gene": s.gene, "score": 0, "strand": s.strand}).sort_values(
@@ -502,8 +544,11 @@ if __name__ == "__main__":
         for r, (lib, sig) in enumerate([("untreated", U10), ("RNase H-treated", T10)]):
             ax = axes[r, col]
             for cls in classes:
-                for kind, sel, ls in (("R-loop", g.tss_tes_class == cls, "-"),
-                                      ("controls", g.control_for.str.contains(cls), "--")):
+                sets = [("R-loop", g.tss_tes_class == cls, "-"),
+                        ("controls", g.control_for.str.contains(cls), "--")]
+                if cls in NO_CONTROL_LINE:                       # controls not drawn for this class
+                    sets = sets[:1]
+                for kind, sel, ls in sets:
                     sub = g[sel]
                     if len(sub) < MIN_GENES:
                         print(f"    {anchor} {lib}: {cls} {kind} has {len(sub)} genes (< {MIN_GENES}) — not drawn")
@@ -531,7 +576,7 @@ if __name__ == "__main__":
                 ax.legend(fontsize=8, frameon=False, loc="upper right")
     # --- Validation: at least one line was drawn
     assert rows, f"no class or control set had >= {MIN_GENES} genes — nothing to plot"
-    fig.suptitle("Gene profiles: R-loop genes (solid) vs matched controls (dashed); "
+    fig.suptitle("Gene profiles: R-loop genes (solid) vs matched controls (dashed; none for tss_only); "
                  "shaded = 95% CI", fontsize=11)
     fig.tight_layout()
     for ext in ("png", "svg"):
@@ -543,6 +588,54 @@ if __name__ == "__main__":
     near = prof[(prof.bin_centre_bp.abs() <= 500)]
     print(near.groupby(["anchor", "library", "class", "set"]).mean_fold.mean().round(2).to_string())
     print(f"[7] saved {a.out}_profile.png/.svg/.tsv")
+
+    # [8] genomic location of the peaks vs the genome
+    print("[8] genomic location: promoter > terminal > gene body > intergenic (100 bp bins)")
+    chrom_bins = {c: len(U10[c]) // 10 for c in CHROMS}                      # 100 bp bins
+    lab = location_labels(g, chrom_bins, P_UP, P_DN, T_UP, T_DN)
+    peak_bp = np.zeros(len(LOCATIONS))
+    genome_bp = np.zeros(len(LOCATIONS))
+    for c in CHROMS:
+        # expected: only bins where a peak could be called (not masked), so pie 2 is fair
+        callable_bins = np.isfinite(peak_bins(U10[c])) & np.isfinite(peak_bins(T10[c]))
+        genome_bp += np.bincount(lab[c][callable_bins], minlength=len(LOCATIONS)) * PEAK_BIN
+        in_peak = np.zeros(chrom_bins[c], dtype=bool)
+        for st, en in peaks.loc[peaks.chrom == c, ["start", "end"]].itertuples(index=False):
+            in_peak[st // PEAK_BIN: en // PEAK_BIN] = True
+        peak_bp += np.bincount(lab[c][in_peak], minlength=len(LOCATIONS)) * PEAK_BIN
+    loc = pd.DataFrame({"location": LOCATIONS, "peak_bp": peak_bp.astype(int),
+                        "genome_bp": genome_bp.astype(int)})
+    loc["peak_pct"] = 100 * loc.peak_bp / loc.peak_bp.sum()
+    loc["genome_pct"] = 100 * loc.genome_bp / loc.genome_bp.sum()
+    loc["enrichment"] = loc.peak_pct / loc.genome_pct                      # > 1 = more than chance
+    # --- Validation: every peak base pair got exactly one label; percentages add to 100
+    width_total = int((peaks.end - peaks.start).sum())
+    print(f"    peak bp labelled: {int(peak_bp.sum()):,d} / {width_total:,d} "
+          f"({peak_bp.sum() / width_total:.1%}; < 100% only where a peak ends past the last bin)")
+    assert abs(loc.peak_pct.sum() - 100) < 1e-6 and abs(loc.genome_pct.sum() - 100) < 1e-6
+    assert (loc.genome_bp > 0).all(), "a location has no genome bp — check gene file / windows"
+    print(loc.round(2).to_string(index=False))
+    loc.to_csv(f"{a.out}_location.tsv", sep="\t", index=False, float_format="%.3f")
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.8))
+    for ax, col, title in ((axes[0], "peak_bp", f"R-loop peaks\n({peak_bp.sum() / 1e6:.1f} Mb)"),
+                           (axes[1], "genome_bp", f"Genome, expected\n({genome_bp.sum() / 1e6:.1f} Mb unmasked)")):
+        ax.pie(loc[col], colors=LOC_COLORS, startangle=90, counterclock=False,
+               autopct="%1.1f%%", pctdistance=0.75, wedgeprops=dict(edgecolor="white", lw=1),
+               textprops=dict(fontsize=10))
+        ax.set_title(title, fontsize=11)
+    axes[1].legend([f"{l} ({e:.2f}x)" for l, e in zip(loc.location, loc.enrichment)],
+                   title="Location (enrichment over genome)", loc="center left",
+                   bbox_to_anchor=(1.0, 0.5), frameon=False, fontsize=9, title_fontsize=9)
+    fig.suptitle(f"Genomic location of R-loop peaks (% of base pairs) | promoter = TSS "
+                 f"{P_UP:+,d}..{P_DN:+,d} bp, terminal = TES {T_UP:+,d}..{T_DN:+,d} bp, "
+                 f"gene ends: {a.ends}", fontsize=10)
+    fig.tight_layout()
+    for ext in ("png", "svg"):
+        fig.savefig(f"{a.out}_location_pie.{ext}", dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    print(f"[8] saved {a.out}_location_pie.png/.svg and _location.tsv")
     print(f"All outputs: {a.out}_peaks.bed, _genes_all.tsv, _rank_tss.tsv, _rank_tes.tsv, "
-          f"class and control BEDs, _summits.png/.svg, _profile.png/.svg/.tsv")
+          f"class and control BEDs, _summits.png/.svg, _profile.png/.svg/.tsv, "
+          f"_location_pie.png/.svg, _location.tsv")
     print("Done.")
