@@ -38,6 +38,8 @@ TREATED=$CE/bamfiles/Celegans_Embryo_RNaseH_treated_S65.filter.bam
 MASK=$CE/analysis_output/misfiles/rnaseh_artifacts_10x_ext3x.bed
 GENES=$CE/analysis_output/optimised_genes/celegans_embryo_genes_opt.tsv
 OUT=$CE/analysis_output/rloop_gene_peaks/celegans_embryo_m10ext3
+CHROM_SIZES=/nfs/home/pmaharj1/UTK0146/Prabal/genome/C.elegans/ce11.chrom.size
+BEDTOBIGBED=/nfs/home/pmaharj1/UTK0146/Prabal/bin/bedToBigBed   # same copy as the other figure4 scripts
 
 # ---------- arguments ----------
 PROMOTER="-1000,2000"
@@ -71,7 +73,8 @@ echo "[Check] $(macs3 --version 2>&1 | head -1)" >&2
 
 # ---------- checks before running ----------
 [[ -x "$PYTHON" ]] || { echo "ERROR: python not found: $PYTHON" >&2; exit 1; }
-for F in "$SCRIPT" "$UNTREATED" "$TREATED" "$MASK" "$GENES"; do
+[[ -x "$BEDTOBIGBED" ]] || { echo "ERROR: bedToBigBed not found or not executable: $BEDTOBIGBED" >&2; exit 1; }
+for F in "$SCRIPT" "$UNTREATED" "$TREATED" "$MASK" "$GENES" "$CHROM_SIZES"; do
     [[ -s "$F" ]] || { echo "ERROR: not found or empty: $F" >&2; exit 1; }
 done
 for COL in chrom gene strand TSS TES TSS_annot TES_annot gro_reads; do
@@ -114,4 +117,31 @@ OUT=${OUT}_${MODE}                            # outputs tagged by peak mode
 for F in "${OUT}_peaks.bed" "${OUT}_genes_all.tsv" "${OUT}_tss_only.bed" "${OUT}_tss_only_controls.bed" "${OUT}_summits.png"; do
     [[ -s "$F" ]] || { echo "ERROR: $F not written" >&2; exit 1; }
 done
+
+# ---------- 3. peaks -> bigBed (genome browser track) ----------
+# _peaks.bed columns: chrom start end name fold . summit -log10q  (mask-filtered MACS3 peaks)
+# bigBed made as BED9 so the browser shows:
+#   name   = peak name + fold enrichment + -log10 q   (seen when you click a peak)
+#   score  = fold enrichment x 100, capped at 1000     (BED score must be a 0-1000 integer;
+#            with useScore=1 stronger peaks are drawn darker)
+#   thick  = summit +/- 50 bp                          (drawn as the thick part of the peak)
+#   colour = teal
+echo "[3] peaks -> bigBed ($(date +%H:%M))" >&2
+BED9=$(mktemp)
+trap 'rm -f "$BED9"' EXIT
+awk -F'\t' 'BEGIN{OFS="\t"} {
+        sc = int($5 * 100); if (sc > 1000) sc = 1000
+        ts = $7 - 50; if (ts < $2) ts = $2
+        te = $7 + 50; if (te > $3) te = $3
+        print $1, $2, $3, $4 "_FE" sprintf("%.2f", $5) "_q" sprintf("%.1f", $8), sc, ".", ts, te, "27,158,119"
+    }' "${OUT}_peaks.bed" | LC_ALL=C sort -k1,1 -k2,2n > "$BED9"
+# --- Validation: one BED9 line per peak, sorted
+[[ $(wc -l < "$BED9") -eq $(wc -l < "${OUT}_peaks.bed") ]] || { echo "ERROR: line count changed making BED9" >&2; exit 1; }
+SIZES=$(mktemp)
+trap 'rm -f "$BED9" "$SIZES"' EXIT
+cut -f1,2 "$CHROM_SIZES" | LC_ALL=C sort -k1,1 > "$SIZES"
+"$BEDTOBIGBED" -type=bed9 "$BED9" "$SIZES" "${OUT}_peaks.bb"
+[[ -s "${OUT}_peaks.bb" ]] || { echo "ERROR: ${OUT}_peaks.bb not written" >&2; exit 1; }
+echo "[Check] ${OUT}_peaks.bb: $(wc -l < "$BED9") peaks ($(du -h "${OUT}_peaks.bb" | cut -f1))" >&2
+echo "        UCSC track line: track type=bigBed name=\"Rloop_peaks_${MODE}\" itemRgb=on useScore=1 bigDataUrl=<URL>/$(basename "${OUT}_peaks.bb")" >&2
 echo "Done: $(date)" >&2
