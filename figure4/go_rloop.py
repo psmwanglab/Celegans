@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/nfs/home/pmaharj1/software/conda_env/cutadaptenv/envs/project/bin/python
 """
 go_rloop.py — Gene Ontology (GO) and KEGG enrichment of R-loop genes (g:Profiler)
 ==================================================================================

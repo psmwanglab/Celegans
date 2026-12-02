@@ -7,14 +7,14 @@
 #   bash go_rloop.sh                                # all genes as background (default)
 #   bash go_rloop.sh --background expressed         # expressed genes (GRO-seq >= 10 reads)
 #   bash go_rloop.sh --genes <other>_genes_all.tsv
-# One-time setup:  pip install --user gprofiler-official
+# Python: conda env "project" (set in PYTHON below; no need to activate it)
 # Outputs: analysis_output/rloop_gene_peaks/GO/<run name>_GO_<background>_*.tsv / _dotplot.png/.svg
 # =============================================================================
 set -euo pipefail
 
 CE=/nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans
 SCRIPT_DIR=$CE/analysis_script/newscripts/figure4
-PYTHON=python3
+PYTHON=/nfs/home/pmaharj1/software/conda_env/cutadaptenv/envs/project/bin/python   # conda env "project" (has gprofiler-official)
 GENES=$CE/analysis_output/rloop_gene_peaks/celegans_embryo_m10ext3_s300_g1000_l500_sc1.5_d1_r2_opt_genes_all.tsv
 OUTDIR=$CE/analysis_output/rloop_gene_peaks/GO
 BACKGROUND=all
@@ -29,8 +29,9 @@ done
 
 # --- Validation: input, python package, internet
 [[ -s "$GENES" ]] || { echo "ERROR: missing or empty: $GENES (run rloop_gene_peaks.sh first)" >&2; exit 1; }
+[[ -x "$PYTHON" ]] || { echo "ERROR: python not found: $PYTHON" >&2; exit 1; }
 "$PYTHON" -c "import gprofiler" 2>/dev/null || {
-    echo "ERROR: gprofiler-official not installed. Run: pip install --user gprofiler-official" >&2; exit 1; }
+    echo "ERROR: gprofiler-official not in $PYTHON's env. Run: $PYTHON -m pip install gprofiler-official" >&2; exit 1; }
 curl -s --max-time 10 -o /dev/null https://biit.cs.ut.ee/gprofiler/ || {
     echo "ERROR: cannot reach g:Profiler — run this on the login node (compute nodes have no internet)" >&2; exit 1; }
 echo "[$(date +%H:%M:%S)] $($PYTHON --version 2>&1) | gprofiler-official $($PYTHON -c 'import importlib.metadata as m; print(m.version("gprofiler-official"))')" >&2
