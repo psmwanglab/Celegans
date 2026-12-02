@@ -114,7 +114,7 @@ PROF_BIN = 50         # profile bin size (bp)
 MIN_GENES = 20        # draw a profile line only with >= 20 genes
 CLASS_COLORS = {"tss_only": "#1b9e77", "tes_only": "#2c7fb8", "tss_tes_both": "#7570b3"}
 # classes whose matched controls are NOT drawn in the profile figure (still in the BEDs / .bb)
-NO_CONTROL_LINE = {"tss_only"}
+NO_CONTROL_LINE = {"tss_only", "tes_only"}
 # genomic-location labels, in priority order (a 100 bp bin gets the first label that applies)
 LOCATIONS = ["promoter", "terminal", "gene body", "intergenic"]
 LOC_COLORS = ["#1b9e77", "#2c7fb8", "#fdae61", "#bdbdbd"]
@@ -576,7 +576,7 @@ if __name__ == "__main__":
                 ax.legend(fontsize=8, frameon=False, loc="upper right")
     # --- Validation: at least one line was drawn
     assert rows, f"no class or control set had >= {MIN_GENES} genes — nothing to plot"
-    fig.suptitle("Gene profiles: R-loop genes (solid) vs matched controls (dashed; none for tss_only); "
+    fig.suptitle("Gene profiles: R-loop genes (solid) (controls not drawn); "
                  "shaded = 95% CI", fontsize=11)
     fig.tight_layout()
     for ext in ("png", "svg"):
