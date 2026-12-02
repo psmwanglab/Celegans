@@ -45,6 +45,13 @@ Steps
 [6] outputs   + a histogram of peak summit positions around the TSS / TES: if R-loops sit
               at a preferred position, the histogram has a clear peak; if it is flat, the
               peaks fall anywhere in the region.
+[7] profiles  gene profiles centred on the TSS and the TES (+/- 3 kb, 50 bp bins, strand-
+              aware): each R-loop class (solid) next to its matched controls (dashed), for
+              the untreated and the RNase H-treated sample on the same y-axis.
+              y = log2(mean signal / genome background), so 0 = background; the shaded
+              band is the 95% confidence interval across genes. Real R-loop genes should
+              sit above their controls in the untreated row and close to them after
+              RNase H.
 
 Outputs (prefix --out)
 ----------------------
@@ -54,6 +61,8 @@ Outputs (prefix --out)
   <out>_<class>.bed             tss_only, tes_only, tss_tes_both genes (BED6, TSS..TES)
   <out>_<class>_controls.bed    their matched control genes
   <out>_summits.png / .svg      summit-position histograms (Arial)
+  <out>_profile.png / .svg      TSS / TES gene profiles: R-loop classes vs matched controls
+  <out>_profile.tsv             the numbers behind the profile (mean, CI, genes per bin)
 """
 
 import argparse
@@ -82,6 +91,10 @@ MIN_UNMASKED = 0.5    # a 100 bp bin needs >= 50% unmasked 10 bp bins
 MIN_READS = 10        # GRO-seq: fewer reads = silent (same as plot_all_genes_expression.py)
 GROUPS = ["silent", "Q1", "Q2", "Q3", "Q4"]
 SEED = 1              # control sampling is reproducible
+PROF_FLANK = 3000     # profile window: anchor +/- 3 kb
+PROF_BIN = 50         # profile bin size (bp)
+MIN_GENES = 20        # draw a profile line only with >= 20 genes
+CLASS_COLORS = {"tss_only": "#1b9e77", "tes_only": "#2c7fb8", "tss_tes_both": "#7570b3"}
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +221,42 @@ def matched_controls(g, cls, rng):
     return ctrl, short
 
 
+# ---------------------------------------------------------------------------
+# [7] Gene profiles
+# ---------------------------------------------------------------------------
+def profile_matrix(sig, genes, anchor):
+    """
+    Genes x bins matrix of background-scaled signal around the anchor (TSS or TES):
+    anchor +/- PROF_FLANK in PROF_BIN bins, built from the 10 bp signal bins (NaN-aware
+    means; masked or off-chromosome bins stay NaN). Minus-strand rows are flipped so every
+    row reads 5' -> 3' (left = upstream).
+    """
+    nb10 = 2 * PROF_FLANK // BIN                     # 10 bp bins in the window
+    per = PROF_BIN // BIN                            # 10 bp bins per profile bin
+    M = np.full((len(genes), nb10 // per), np.nan)
+    for i, g in enumerate(genes.itertuples(index=False)):
+        v = sig[g.chrom]
+        x0 = (getattr(g, anchor) - PROF_FLANK) // BIN
+        w = np.full(nb10, np.nan)
+        lo, hi = max(x0, 0), min(x0 + nb10, len(v))
+        if hi > lo:
+            w[lo - x0: hi - x0] = v[lo:hi]
+        w = w.reshape(-1, per)
+        ok = np.isfinite(w).any(1)
+        row = np.full(len(w), np.nan)
+        row[ok] = np.nanmean(w[ok], axis=1)
+        M[i] = row[::-1] if g.strand == "-" else row
+    return M
+
+
+def summarise(M):
+    """Per bin: mean, 95% CI (mean +/- 1.96 SEM) and genes with data, NaN-aware."""
+    n = np.isfinite(M).sum(0)
+    mean = np.nanmean(M, 0)
+    sem = np.nanstd(M, 0) / np.sqrt(np.maximum(n, 1))
+    return mean, mean - 1.96 * sem, mean + 1.96 * sem, n
+
+
 def bed6(s, path):
     pd.DataFrame({"chrom": s.chrom, "start": np.minimum(s.TSS, s.TES), "end": np.maximum(s.TSS, s.TES),
                   "gene": s.gene, "score": 0, "strand": s.strand}).sort_values(
@@ -255,7 +304,7 @@ if __name__ == "__main__":
     T10 = signal(a.treated, mask, "treated")
     U = {c: peak_bins(U10[c]) for c in CHROMS}
     T = {c: peak_bins(T10[c]) for c in CHROMS}
-    del U10, T10
+    # (U10 / T10 are kept: the gene profiles in [7] use the 10 bp signal)
 
     # [3] peaks + swapped-library false-positive check
     print(f"[3] peaks: {PEAK_BIN} bp bins, {SMOOTH * PEAK_BIN} bp smoothing, "
@@ -334,6 +383,58 @@ if __name__ == "__main__":
     for ext in ("png", "svg"):
         fig.savefig(f"{a.out}_summits.{ext}", dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"[6] saved {a.out}_peaks.bed, _genes_all.tsv, _rank_tss.tsv, _rank_tes.tsv, "
-          f"class and control BEDs, _summits.png/.svg")
+    # [7] gene profiles: R-loop classes vs their matched controls, TSS and TES
+    print(f"[7] gene profiles: anchor +/- {PROF_FLANK // 1000} kb, {PROF_BIN} bp bins")
+    x = np.arange(-PROF_FLANK, PROF_FLANK, PROF_BIN) + PROF_BIN / 2      # bin centres (bp)
+    log2 = lambda v: np.log2(np.clip(v, 1e-3, None))                     # 0 = background
+    fig, axes = plt.subplots(2, 2, figsize=(12, 8), sharey=True)
+    rows = []
+    for col, (anchor, classes) in enumerate([("TSS", ["tss_only", "tss_tes_both"]),
+                                             ("TES", ["tes_only", "tss_tes_both"])]):
+        for r, (lib, sig) in enumerate([("untreated", U10), ("RNase H-treated", T10)]):
+            ax = axes[r, col]
+            for cls in classes:
+                for kind, sel, ls in (("R-loop", g.tss_tes_class == cls, "-"),
+                                      ("controls", g.control_for.str.contains(cls), "--")):
+                    sub = g[sel]
+                    if len(sub) < MIN_GENES:
+                        print(f"    {anchor} {lib}: {cls} {kind} has {len(sub)} genes (< {MIN_GENES}) — not drawn")
+                        continue
+                    mean, lo, hi, n = summarise(profile_matrix(sig, sub, anchor))
+                    c = CLASS_COLORS[cls]
+                    ax.plot(x, log2(mean), color=c, ls=ls, lw=1.6,
+                            label=f"{cls} {kind} (n={len(sub):,d})")
+                    ax.fill_between(x, log2(lo), log2(hi), color=c, alpha=0.12, lw=0)
+                    rows.append(pd.DataFrame({"anchor": anchor, "library": lib, "class": cls,
+                                              "set": kind, "bin_centre_bp": x, "mean_fold": mean,
+                                              "ci_low": lo, "ci_high": hi, "n_genes": n}))
+            ax.axvline(0, color="grey", lw=0.8, ls=":")
+            ax.axhline(0, color="grey", lw=0.8)
+            ax.set_xticks([-PROF_FLANK, -PROF_FLANK // 2, 0, PROF_FLANK // 2, PROF_FLANK])
+            ax.set_xticklabels([f"-{PROF_FLANK / 1000:g} kb", f"-{PROF_FLANK / 2000:g} kb", anchor,
+                                f"+{PROF_FLANK / 2000:g} kb", f"+{PROF_FLANK / 1000:g} kb"])
+            ax.set_title(f"{lib}, centred on {anchor}")
+            ax.spines[["top", "right"]].set_visible(False)
+            if col == 0:
+                ax.set_ylabel("R-loop signal, log2(fold over genome background)")
+            if r == 1:
+                ax.set_xlabel(f"Distance from {anchor} (bp, strand-aware, {PROF_BIN} bp bins)")
+            if r == 0:
+                ax.legend(fontsize=8, frameon=False, loc="upper right")
+    # --- Validation: at least one line was drawn
+    assert rows, f"no class or control set had >= {MIN_GENES} genes — nothing to plot"
+    fig.suptitle("Gene profiles: R-loop genes (solid) vs matched controls (dashed); "
+                 "shaded = 95% CI", fontsize=11)
+    fig.tight_layout()
+    for ext in ("png", "svg"):
+        fig.savefig(f"{a.out}_profile.{ext}", dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    prof = pd.concat(rows, ignore_index=True)
+    prof.to_csv(f"{a.out}_profile.tsv", sep="\t", index=False, float_format="%.4g")
+    # --- Checkpoint: signal at the anchor (+/- 500 bp), R-loop genes vs controls
+    near = prof[(prof.bin_centre_bp.abs() <= 500)]
+    print(near.groupby(["anchor", "library", "class", "set"]).mean_fold.mean().round(2).to_string())
+    print(f"[7] saved {a.out}_profile.png/.svg/.tsv")
+    print(f"All outputs: {a.out}_peaks.bed, _genes_all.tsv, _rank_tss.tsv, _rank_tes.tsv, "
+          f"class and control BEDs, _summits.png/.svg, _profile.png/.svg/.tsv")
     print("Done.")
