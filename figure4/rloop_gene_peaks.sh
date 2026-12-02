@@ -24,6 +24,8 @@
 #   sbatch rloop_gene_peaks.sh --narrow              # narrow peaks (with MACS3 summits)
 #   sbatch rloop_gene_peaks.sh --q 0.01              # stricter q-value cut-off
 #   sbatch rloop_gene_peaks.sh --extsize 1000        # single-end only: fragment length (bp)
+#   sbatch rloop_gene_peaks.sh --caller threshold    # own caller (untreated vs RNase H, 500 bp
+#                                                    # smoothing) for broad, low DRIP signal; no MACS3
 #   sbatch rloop_gene_peaks.sh --ends annot          # annotated gene ends (default: opt = GRO-seq-optimised)
 #   sbatch rloop_gene_peaks.sh --keep-dup all        # keep reads with identical starts
 #   sbatch rloop_gene_peaks.sh --broad-cutoff 0.1    # broad mode: looser cut-off for extending
@@ -57,6 +59,7 @@ EXTSIZE=250                                  # single-end: reads extended to thi
 KEEPDUP=1                                    # 1 = one read per start position; all = keep all
 BCUT=""                                      # broad-cutoff; empty = same as --q
 ENDS=opt                                     # gene ends: opt (GRO-seq-optimised) or annot
+CALLER=macs3                                 # peak caller: macs3 or threshold
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --promoter) PROMOTER="${2:?--promoter needs up,down in bp}"; shift 2 ;;
@@ -67,13 +70,15 @@ while [[ $# -gt 0 ]]; do
         --keep-dup) KEEPDUP="${2:?--keep-dup needs 1 or all}"; shift 2 ;;
         --broad-cutoff) BCUT="${2:?--broad-cutoff needs a value, e.g. 0.1}"; shift 2 ;;
         --ends)     ENDS="${2:?--ends needs opt or annot}"; shift 2 ;;
-        *) echo "ERROR: unknown option '$1' (use --promoter, --terminal, --narrow, --q, --extsize, --keep-dup, --broad-cutoff)" >&2; exit 1 ;;
+        --caller)   CALLER="${2:?--caller needs macs3 or threshold}"; shift 2 ;;
+        *) echo "ERROR: unknown option '$1' (use --promoter, --terminal, --narrow, --q, --extsize, --keep-dup, --broad-cutoff, --ends, --caller)" >&2; exit 1 ;;
     esac
 done
 [[ "$QVAL" =~ ^0?\.[0-9]+$ ]] || { echo "ERROR: --q must be a number below 1, e.g. 0.05 (got '$QVAL')" >&2; exit 1; }
 [[ "$EXTSIZE" =~ ^[0-9]+$ ]] || { echo "ERROR: --extsize must be a whole number of bp" >&2; exit 1; }
 [[ "$KEEPDUP" == 1 || "$KEEPDUP" == all ]] || { echo "ERROR: --keep-dup must be 1 or all" >&2; exit 1; }
 [[ "$ENDS" == opt || "$ENDS" == annot ]] || { echo "ERROR: --ends must be opt or annot" >&2; exit 1; }
+[[ "$CALLER" == macs3 || "$CALLER" == threshold ]] || { echo "ERROR: --caller must be macs3 or threshold" >&2; exit 1; }
 BCUT=${BCUT:-$QVAL}
 [[ "$BCUT" =~ ^0?\.[0-9]+$ ]] || { echo "ERROR: --broad-cutoff must be a number below 1" >&2; exit 1; }
 for R in "$PROMOTER" "$TERMINAL"; do
@@ -82,11 +87,13 @@ done
 
 module load anaconda3/
 export PATH="$(dirname "$PYTHON"):$PATH"
-# MACS3: cluster module if there is one, else the conda env (pip install macs3)
-command -v macs3 >/dev/null || module load macs3 2>/dev/null || true
-command -v macs3 >/dev/null || { echo "ERROR: macs3 not found. Install it once into the env:" >&2
-    echo "       $(dirname "$PYTHON")/pip install macs3" >&2; exit 1; }
-echo "[Check] $(macs3 --version 2>&1 | head -1)" >&2
+# MACS3 (only for --caller macs3): cluster module if there is one, else the conda env
+if [[ "$CALLER" == macs3 ]]; then
+    command -v macs3 >/dev/null || module load macs3 2>/dev/null || true
+    command -v macs3 >/dev/null || { echo "ERROR: macs3 not found. Install it once into the env:" >&2
+        echo "       $(dirname "$PYTHON")/pip install macs3" >&2; exit 1; }
+    echo "[Check] $(macs3 --version 2>&1 | head -1)" >&2
+fi
 
 # ---------- checks before running ----------
 [[ -x "$PYTHON" ]] || { echo "ERROR: python not found: $PYTHON" >&2; exit 1; }
@@ -105,7 +112,12 @@ mkdir -p "$(dirname "$OUT")"
 if [[ $(samtools view -c -f 1 "$UNTREATED" chrI:1-2000000) -gt 0 ]]; then FMT=BAMPE; else FMT=BAM; fi
 echo "[Check] inputs OK | MACS3 $MODE, q < $QVAL, format $FMT | promoter $PROMOTER | terminal $TERMINAL | output $OUT" >&2
 
-# ---------- 1. MACS3 ----------
+# ---------- 1. MACS3 (skipped with --caller threshold) ----------
+if [[ "$CALLER" == threshold ]]; then
+    TAG=threshold
+    PEAK_ARGS=(--caller threshold)
+    echo "[1] --caller threshold: peaks are called inside rloop_gene_peaks.py (no MACS3)" >&2
+else
 # settings tag, e.g. broad_q0.05_b0.1_ext1000_dupall (used for the MACS3 folder and all outputs)
 TAG=${MODE}_q${QVAL}
 [[ "$MODE" == broad ]] && TAG+=_b${BCUT}
@@ -128,12 +140,14 @@ PEAKS=$MACSDIR/${NAME}_peaks.${MODE}Peak
 [[ -s "$PEAKS" ]] || { echo "ERROR: no peaks file $PEAKS (see $MACSDIR.log)" >&2; exit 1; }
 echo "[Check] MACS3: $(wc -l < "$PEAKS") peaks in $PEAKS" >&2
 grep -E "fragment size|tag size|total tags" "$MACSDIR.log" | head -6 >&2 || true
+PEAK_ARGS=(--caller macs3 --peaks "$PEAKS")
+fi
 
 # ---------- 2. genes, ranks, controls, figures ----------
 echo "[2] rloop_gene_peaks.py ($(date +%H:%M))" >&2
 OUT=${OUT}_${TAG}_${ENDS}                     # outputs tagged by MACS3 settings + gene ends
 "$PYTHON" "$SCRIPT" --untreated "$UNTREATED" --treated "$TREATED" --mask "$MASK" --genes "$GENES" \
-    --peaks "$PEAKS" --out "$OUT" --promoter="$PROMOTER" --terminal="$TERMINAL" --ends "$ENDS"
+    "${PEAK_ARGS[@]}" --out "$OUT" --promoter="$PROMOTER" --terminal="$TERMINAL" --ends "$ENDS"
 
 # --- Validation: outputs exist
 for F in "${OUT}_peaks.bed" "${OUT}_genes_all.tsv" "${OUT}_tss_only.bed" "${OUT}_tss_only_controls.bed" "${OUT}_summits.png"; do
@@ -141,7 +155,8 @@ for F in "${OUT}_peaks.bed" "${OUT}_genes_all.tsv" "${OUT}_tss_only.bed" "${OUT}
 done
 
 # ---------- 3. peaks -> bigBed (genome browser track) ----------
-# _peaks.bed columns: chrom start end name fold . summit -log10q  (mask-filtered MACS3 peaks)
+# _peaks.bed columns: chrom start end name score . summit -log10q
+#   score = MACS3 fold enrichment, or mean U'-T' (threshold caller; -log10q is '.')
 # bigBed made as BED9 so the browser shows:
 #   name   = peak name + fold enrichment + -log10 q   (seen when you click a peak)
 #   score  = fold enrichment x 100, capped at 1000     (BED score must be a 0-1000 integer;
@@ -151,11 +166,13 @@ done
 echo "[3] peaks -> bigBed ($(date +%H:%M))" >&2
 BED9=$(mktemp)
 trap 'rm -f "$BED9"' EXIT
-awk -F'\t' 'BEGIN{OFS="\t"} {
+LAB=FE; [[ "$CALLER" == threshold ]] && LAB=D     # label in the peak name: FE = fold enrichment, D = U'-T'
+awk -F'\t' -v lab="$LAB" 'BEGIN{OFS="\t"} {
         sc = int($5 * 100); if (sc > 1000) sc = 1000
         ts = $7 - 50; if (ts < $2) ts = $2
         te = $7 + 50; if (te > $3) te = $3
-        print $1, $2, $3, $4 "_FE" sprintf("%.2f", $5) "_q" sprintf("%.1f", $8), sc, ".", ts, te, "27,158,119"
+        nm = $4 "_" lab sprintf("%.2f", $5); if ($8 != ".") nm = nm "_q" sprintf("%.1f", $8)
+        print $1, $2, $3, nm, sc, ".", ts, te, "27,158,119"
     }' "${OUT}_peaks.bed" | LC_ALL=C sort -k1,1 -k2,2n > "$BED9"
 # --- Validation: one BED9 line per peak, sorted
 [[ $(wc -l < "$BED9") -eq $(wc -l < "${OUT}_peaks.bed") ]] || { echo "ERROR: line count changed making BED9" >&2; exit 1; }
