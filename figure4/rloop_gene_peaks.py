@@ -21,18 +21,18 @@ Steps
 [2] signal    read midpoints in 10 bp bins (MAPQ >= 10, no duplicates), masked bins removed,
               each library divided by its own genome background (median 1 kb tile), so a
               typical background region = 1:   U' (untreated), T' (RNase H-treated).
-[3] peaks     100 bp bins, smoothed over 500 bp (5 bins, centred) to damp single-bin noise.
-              A bin is enriched if   U' - T' >= 1   AND   U' >= 2 x T'
-              (the same thresholds as 'high' in rloop_gene_rank.py). Enriched bins with a
-              gap of <= 1 bin are merged; peaks shorter than 300 bp are dropped.
-              peak score = mean (U' - T') over the peak; summit = its highest bin.
-              FALSE-POSITIVE CHECK: the same caller is run with the libraries swapped
-              (T' vs U'). Real R-loops are RNase H-sensitive, so 'peaks' that are higher in
-              the treated sample estimate how many calls noise alone makes
-              (empirical FDR = swapped peaks / real peaks; MACS-style).
+[3] peaks     called by MACS3 (run in rloop_gene_peaks.sh): untreated DRIP = treatment,
+              RNase H-treated DRIP = control, so a peak is signal that RNase H removes.
+              MACS3 tests each region against the local control level (Poisson) and gives
+              a fold enrichment and a q-value (multiple-testing corrected; cutoff set in
+              the .sh). This script reads the narrowPeak or broadPeak file, drops peaks
+              that are > 50% inside the RNase H artefact mask, and keeps:
+                score  = MACS3 fold enrichment (untreated over RNase H control)
+                summit = MACS3 summit (narrowPeak); for broadPeak, which has no summit,
+                         the 100 bp bin with the highest U' - T' inside the peak.
 [4] genes     promoter region = TSS -1 kb .. +2 kb, terminal region = TES -2 kb .. +2 kb
               (strand-aware, set by --promoter / --terminal). A gene's region is R-loop
-              positive if any peak overlaps it; its best peak (highest score) is kept, with
+              positive if any peak overlaps it; its best peak (highest fold enrichment) is kept, with
               the summit position relative to the TSS / TES.
               class: tss_only / tes_only / tss_tes_both / neither
               rank : genes with a peak ranked by that peak's score (1 = strongest),
@@ -55,7 +55,8 @@ Steps
 
 Outputs (prefix --out)
 ----------------------
-  <out>_peaks.bed               chrom start end name score(U'-T') . summit
+  <out>_peaks.bed               chrom start end name fold_enrichment . summit -log10(q)
+                                (MACS3 peaks after the mask filter)
   <out>_genes_all.tsv           every gene: group, peak scores, summit offsets, ranks, class
   <out>_rank_tss.tsv / _rank_tes.tsv   R-loop-positive genes, strongest first
   <out>_<class>.bed             tss_only, tes_only, tss_tes_both genes (BED6, TSS..TES)
@@ -81,12 +82,8 @@ plt.rcParams["pdf.fonttype"] = 42
 
 CHROMS = ["chrI", "chrII", "chrIII", "chrIV", "chrV", "chrX"]
 BIN = 10              # bp per signal bin
-PEAK_BIN = 100        # bp per peak-calling bin (= 10 signal bins)
-SMOOTH = 5            # peak bins averaged (centred) before thresholding = 500 bp
-HIGH_DIFF = 1.0       # enriched: U' - T' >= 1 background unit ...
-HIGH_RATIO = 2.0      # ... and U' >= 2 x T'
-MAX_GAP = 1           # merge enriched bins separated by <= 1 bin (100 bp)
-MIN_PEAK_BP = 300     # drop shorter peaks
+PEAK_BIN = 100        # bp per bin when finding the summit of a broadPeak
+MASK_MAX_FRAC = 0.5   # drop MACS3 peaks more than 50% inside the RNase H artefact mask
 MIN_UNMASKED = 0.5    # a 100 bp bin needs >= 50% unmasked 10 bp bins
 MIN_READS = 10        # GRO-seq: fewer reads = silent (same as plot_all_genes_expression.py)
 GROUPS = ["silent", "Q1", "Q2", "Q3", "Q4"]
@@ -132,48 +129,44 @@ def signal(bam_path, mask, name):
     return {c: v / bg for c, v in sig.items()}
 
 
-def peak_bins(v):
-    """10 bp bins -> 100 bp bins (mean of unmasked), NaN if < 50% unmasked."""
-    n = len(v) // 10
-    t = v[: n * 10].reshape(n, 10)
-    ok = np.isfinite(t).mean(1) >= MIN_UNMASKED
-    out = np.full(n, np.nan)
-    out[ok] = np.nanmean(t[ok], axis=1)
-    return out
-
-
-def smooth(x):
-    """Centred mean over SMOOTH bins, ignoring NaN; NaN stays NaN."""
-    s = pd.Series(x).rolling(SMOOTH, center=True, min_periods=1).mean().to_numpy().copy()
-    s[~np.isfinite(x)] = np.nan
-    return s
-
-
 # ---------------------------------------------------------------------------
-# [3] Peaks
+# [3] Peaks (MACS3)
 # ---------------------------------------------------------------------------
-def call_peaks(A, B, label):
-    """Peaks where A is enriched over B (A, B = dict chrom -> 100 bp background-scaled bins)."""
-    rows = []
-    for c in CHROMS:
-        a, b = smooth(A[c]), smooth(B[c])
-        hit = (a - b >= HIGH_DIFF) & (a >= HIGH_RATIO * b)           # NaN compares False
-        idx = np.flatnonzero(hit)
-        if len(idx) == 0:
-            continue
-        # group enriched bins into runs, allowing gaps of <= MAX_GAP bins
-        breaks = np.flatnonzero(np.diff(idx) > MAX_GAP + 1)
-        for run in np.split(idx, breaks + 1):
-            s, e = run[0], run[-1] + 1                                 # bins [s, e)
-            if (e - s) * PEAK_BIN < MIN_PEAK_BP:
-                continue
-            diff = A[c][s:e] - B[c][s:e]                               # unsmoothed, for the score
-            summit = s + int(np.nanargmax(a[s:e] - b[s:e]))
-            rows.append((c, s * PEAK_BIN, e * PEAK_BIN, float(np.nanmean(diff)),
-                         summit * PEAK_BIN + PEAK_BIN // 2))
-    p = pd.DataFrame(rows, columns=["chrom", "start", "end", "score", "summit"])
-    p["name"] = [f"{label}_{i + 1}" for i in range(len(p))]
-    return p
+def read_macs(path, U10, T10):
+    """
+    MACS3 narrowPeak (10 columns) or broadPeak (9 columns) -> DataFrame
+    chrom, start, end, name, score (fold enrichment), log10q, summit.
+    Peaks > MASK_MAX_FRAC inside the mask (NaN bins in the 10 bp signal) are dropped.
+    """
+    p = pd.read_csv(path, sep="\t", header=None, comment="#")
+    assert p.shape[1] in (9, 10), f"{path}: {p.shape[1]} columns — expected narrowPeak (10) or broadPeak (9)"
+    kind = "narrowPeak" if p.shape[1] == 10 else "broadPeak"
+    p = p.rename(columns={0: "chrom", 1: "start", 2: "end", 3: "name", 6: "score", 8: "log10q"})
+    n_all = len(p)
+    p = p[p.chrom.isin(CHROMS)].reset_index(drop=True)
+    # --- Validation: coordinates and values make sense
+    assert len(p) > 0, f"{path}: no peaks on chrI-V + X (chromosome names?)"
+    assert (p.end > p.start).all(), "peak with end <= start"
+    assert (p.score > 0).all(), "fold enrichment should be > 0"
+    # fraction of each peak inside the mask (masked 10 bp bins are NaN in U10)
+    masked = np.array([np.isnan(U10[c][s // BIN: max(e // BIN, s // BIN + 1)]).mean()
+                       for c, s, e in zip(p.chrom, p.start, p.end)])
+    keep = masked <= MASK_MAX_FRAC
+    # summit: MACS3's own (narrowPeak col 10 = offset from start); broadPeak: best U'-T' bin
+    if kind == "narrowPeak":
+        p["summit"] = p.start + p[9]
+    else:
+        summ = []
+        for c, s, e in zip(p.chrom, p.start, p.end):
+            d = U10[c][s // BIN: e // BIN + 1] - T10[c][s // BIN: e // BIN + 1]
+            n = max(len(d) // 10, 1)
+            d100 = np.array([np.nanmean(x) if np.isfinite(x).any() else -np.inf
+                             for x in np.array_split(d, n)])
+            summ.append(s + int(np.argmax(d100)) * PEAK_BIN + PEAK_BIN // 2)
+        p["summit"] = summ
+    print(f"    {kind}: {n_all:,d} peaks -> {len(p):,d} on chrI-V + X -> "
+          f"{int(keep.sum()):,d} after dropping {int((~keep).sum()):,d} > {MASK_MAX_FRAC:.0%} masked")
+    return p[keep][["chrom", "start", "end", "name", "score", "log10q", "summit"]].reset_index(drop=True)
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +262,7 @@ if __name__ == "__main__":
     ap.add_argument("--treated", required=True)
     ap.add_argument("--mask", required=True, help="RNase H artefact BED")
     ap.add_argument("--genes", required=True, help="optimise_genes.py <out>.tsv")
+    ap.add_argument("--peaks", required=True, help="MACS3 _peaks.narrowPeak or _peaks.broadPeak")
     ap.add_argument("--out", required=True, help="output prefix")
     ap.add_argument("--promoter", default="-1000,2000",
                     help="promoter region around the TSS, 'up,down' in bp (default -1000,2000)")
@@ -302,28 +296,22 @@ if __name__ == "__main__":
     mask = load_mask(a.mask)
     U10 = signal(a.untreated, mask, "untreated")
     T10 = signal(a.treated, mask, "treated")
-    U = {c: peak_bins(U10[c]) for c in CHROMS}
-    T = {c: peak_bins(T10[c]) for c in CHROMS}
-    # (U10 / T10 are kept: the gene profiles in [7] use the 10 bp signal)
+    # (U10 / T10 are used for the mask filter and broadPeak summits in [3] and the profiles in [7])
 
-    # [3] peaks + swapped-library false-positive check
-    print(f"[3] peaks: {PEAK_BIN} bp bins, {SMOOTH * PEAK_BIN} bp smoothing, "
-          f"U'-T' >= {HIGH_DIFF:g} and U' >= {HIGH_RATIO:g} x T', >= {MIN_PEAK_BP} bp")
-    peaks = call_peaks(U, T, "rloop")
-    swapped = call_peaks(T, U, "swap")
-    # --- Checkpoint: peak count, sizes, and the empirical false-discovery estimate
-    assert len(peaks) > 0, "no peaks called — check the BAMs / thresholds"
+    # [3] peaks from MACS3
+    print(f"[3] MACS3 peaks: {a.peaks}")
+    peaks = read_macs(a.peaks, U10, T10)
+    # --- Checkpoint: peak count, sizes, strength
+    assert len(peaks) > 0, "no MACS3 peaks left after the mask filter"
     width = peaks.end - peaks.start
-    print(f"    real peaks: {len(peaks):,d} | width median {int(width.median()):,d} bp "
+    print(f"    peaks used: {len(peaks):,d} | width median {int(width.median()):,d} bp "
           f"(min {int(width.min())}, max {int(width.max()):,d}) | {width.sum() / 1e6:.2f} Mb covered")
-    print(f"    swapped (treated > untreated) peaks: {len(swapped):,d} | empirical FDR ~ "
-          f"{len(swapped) / len(peaks):.1%}")
-    if len(swapped) > 0.2 * len(peaks):
-        print("    WARNING: many swapped peaks (> 20%) — calls are noisy; consider stricter thresholds")
+    print(f"    fold enrichment: median {peaks.score.median():.2f} (min {peaks.score.min():.2f}, "
+          f"max {peaks.score.max():.2f}) | -log10 q: median {peaks.log10q.median():.1f}")
     print("    peaks per chromosome: " + ", ".join(f"{c} {n:,d}" for c, n in
                                                      peaks.chrom.value_counts().reindex(CHROMS).fillna(0).astype(int).items()))
-    peaks.assign(dot=".")[["chrom", "start", "end", "name", "score", "dot", "summit"]].round(
-        {"score": 3}).to_csv(f"{a.out}_peaks.bed", sep="\t", index=False, header=False)
+    peaks.assign(dot=".")[["chrom", "start", "end", "name", "score", "dot", "summit", "log10q"]].round(
+        {"score": 3, "log10q": 2}).to_csv(f"{a.out}_peaks.bed", sep="\t", index=False, header=False)
 
     # [4] peaks -> genes
     print(f"[4] promoter = TSS {P_UP:+,d}..{P_DN:+,d} bp | terminal = TES {T_UP:+,d}..{T_DN:+,d} bp")

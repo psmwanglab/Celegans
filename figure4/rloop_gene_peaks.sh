@@ -9,14 +9,21 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --mem=16G
 #SBATCH --time=02:00:00
-# Resources: same as rloop_gene_rank.sh (two BAMs read once into 10 bp bins, ~10M bins
-# each as float64 ~ 1.6 GB per library); 16G leaves room for pandas.
+# Resources: MACS3 on two C. elegans BAMs (~1 h at most on 1 core) + two BAMs read into
+# 10 bp bins in Python (~1.6 GB per library); 16G leaves room for both.
 
 # =============================================================================
-# rloop_gene_peaks.sh — R-loop genes from called peaks + matched control genes
+# rloop_gene_peaks.sh — R-loop genes from MACS3 peaks + matched control genes
+#   1. MACS3 callpeak: untreated DRIP = treatment (-t), RNase H-treated DRIP = control (-c),
+#      so peaks are signal that RNase H removes. Broad mode by default (DRIP signal spans
+#      kb-long restriction fragments); --narrow for narrow peaks with summits.
+#   2. rloop_gene_peaks.py: mask filter, peaks -> genes, ranks, matched controls, figures.
 # Run optimise_genes.sh first. Outputs in analysis_output/rloop_gene_peaks/
 # Usage:
-#   sbatch rloop_gene_peaks.sh
+#   sbatch rloop_gene_peaks.sh                       # broad peaks, q < 0.05
+#   sbatch rloop_gene_peaks.sh --narrow              # narrow peaks (with MACS3 summits)
+#   sbatch rloop_gene_peaks.sh --q 0.01              # stricter q-value cut-off
+#   sbatch rloop_gene_peaks.sh --extsize 300         # single-end only: fragment length (bp)
 #   sbatch rloop_gene_peaks.sh --promoter -500,1500 --terminal -1000,2000   # other regions (bp)
 # =============================================================================
 set -euo pipefail
@@ -35,19 +42,32 @@ OUT=$CE/analysis_output/rloop_gene_peaks/celegans_embryo_m10ext3
 # ---------- arguments ----------
 PROMOTER="-1000,2000"
 TERMINAL="-2000,2000"
+MODE=broad                                   # broad (default) or narrow
+QVAL=0.05                                    # MACS3 q-value cut-off
+EXTSIZE=250                                  # single-end: reads extended to this length (bp)
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --promoter) PROMOTER="${2:?--promoter needs up,down in bp}"; shift 2 ;;
         --terminal) TERMINAL="${2:?--terminal needs up,down in bp}"; shift 2 ;;
-        *) echo "ERROR: unknown option '$1' (use --promoter, --terminal)" >&2; exit 1 ;;
+        --narrow)   MODE=narrow; shift 1 ;;
+        --q)        QVAL="${2:?--q needs a value, e.g. 0.01}"; shift 2 ;;
+        --extsize)  EXTSIZE="${2:?--extsize needs bp, e.g. 250}"; shift 2 ;;
+        *) echo "ERROR: unknown option '$1' (use --promoter, --terminal, --narrow, --q, --extsize)" >&2; exit 1 ;;
     esac
 done
+[[ "$QVAL" =~ ^0?\.[0-9]+$ ]] || { echo "ERROR: --q must be a number below 1, e.g. 0.05 (got '$QVAL')" >&2; exit 1; }
+[[ "$EXTSIZE" =~ ^[0-9]+$ ]] || { echo "ERROR: --extsize must be a whole number of bp" >&2; exit 1; }
 for R in "$PROMOTER" "$TERMINAL"; do
     [[ "$R" =~ ^-?[0-9]+,-?[0-9]+$ ]] || { echo "ERROR: region '$R' must look like -1000,2000" >&2; exit 1; }
 done
 
 module load anaconda3/
 export PATH="$(dirname "$PYTHON"):$PATH"
+# MACS3: cluster module if there is one, else the conda env (pip install macs3)
+command -v macs3 >/dev/null || module load macs3 2>/dev/null || true
+command -v macs3 >/dev/null || { echo "ERROR: macs3 not found. Install it once into the env:" >&2
+    echo "       $(dirname "$PYTHON")/pip install macs3" >&2; exit 1; }
+echo "[Check] $(macs3 --version 2>&1 | head -1)" >&2
 
 # ---------- checks before running ----------
 [[ -x "$PYTHON" ]] || { echo "ERROR: python not found: $PYTHON" >&2; exit 1; }
@@ -61,11 +81,34 @@ for B in "$UNTREATED" "$TREATED"; do
     [[ -f "$B.bai" ]] || samtools index "$B"
 done
 mkdir -p "$(dirname "$OUT")"
-echo "[Check] inputs OK | promoter $PROMOTER | terminal $TERMINAL | output $OUT" >&2
+# paired-end BAM? then MACS3 uses real fragment sizes (BAMPE); otherwise it models them (BAM)
+if [[ $(samtools view -c -f 1 "$UNTREATED" chrI:1-2000000) -gt 0 ]]; then FMT=BAMPE; else FMT=BAM; fi
+echo "[Check] inputs OK | MACS3 $MODE, q < $QVAL, format $FMT | promoter $PROMOTER | terminal $TERMINAL | output $OUT" >&2
 
-# ---------- run ----------
+# ---------- 1. MACS3 ----------
+MACSDIR=$(dirname "$OUT")/macs3_${MODE}_q${QVAL}
+NAME=$(basename "$OUT")
+EXTRA=()
+[[ "$MODE" == broad ]] && EXTRA=(--broad --broad-cutoff "$QVAL")
+# single-end: no fragment-size model. DRIP fragments come from restriction digestion, so
+# the +/- strand shift MACS3 models for ChIP-seq is often absent and the model fails;
+# reads are extended to a fixed length instead. Paired-end (BAMPE) uses real fragments.
+[[ "$FMT" == BAM ]] && EXTRA+=(--nomodel --extsize "$EXTSIZE")
+echo "[1] macs3 callpeak ($(date +%H:%M))" >&2
+# -g ce : C. elegans effective genome size;  --keep-dup 1 : one read per position (PCR duplicates)
+macs3 callpeak -t "$UNTREATED" -c "$TREATED" -f "$FMT" -g ce -n "$NAME" --outdir "$MACSDIR" \
+    -q "$QVAL" --keep-dup 1 ${EXTRA[@]+"${EXTRA[@]}"} 2> "$MACSDIR.log" || { echo "ERROR: macs3 failed — see $MACSDIR.log" >&2; tail -5 "$MACSDIR.log" >&2; exit 1; }
+PEAKS=$MACSDIR/${NAME}_peaks.${MODE}Peak
+# --- Validation: MACS3 wrote peaks
+[[ -s "$PEAKS" ]] || { echo "ERROR: no peaks file $PEAKS (see $MACSDIR.log)" >&2; exit 1; }
+echo "[Check] MACS3: $(wc -l < "$PEAKS") peaks in $PEAKS" >&2
+grep -E "fragment size|tag size|total tags" "$MACSDIR.log" | head -6 >&2 || true
+
+# ---------- 2. genes, ranks, controls, figures ----------
+echo "[2] rloop_gene_peaks.py ($(date +%H:%M))" >&2
+OUT=${OUT}_${MODE}                            # outputs tagged by peak mode
 "$PYTHON" "$SCRIPT" --untreated "$UNTREATED" --treated "$TREATED" --mask "$MASK" --genes "$GENES" \
-    --out "$OUT" --promoter="$PROMOTER" --terminal="$TERMINAL"
+    --peaks "$PEAKS" --out "$OUT" --promoter="$PROMOTER" --terminal="$TERMINAL"
 
 # --- Validation: outputs exist
 for F in "${OUT}_peaks.bed" "${OUT}_genes_all.tsv" "${OUT}_tss_only.bed" "${OUT}_tss_only_controls.bed" "${OUT}_summits.png"; do
