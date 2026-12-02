@@ -534,7 +534,7 @@ if __name__ == "__main__":
     print(f"[7] gene profiles: anchor +/- {PROF_FLANK // 1000} kb, {PROF_BIN} bp bins")
     x = np.arange(-PROF_FLANK, PROF_FLANK, PROF_BIN) + PROF_BIN / 2      # bin centres (bp)
     log2 = lambda v: np.log2(np.clip(v, 1e-3, None))                     # 0 = background
-    fig, axes = plt.subplots(2, 2, figsize=(12, 8), sharey=True)
+    fig, axes = plt.subplots(2, 2, figsize=(7, 8), sharey=True)   # narrow: 7 in wide (was 12)
     rows = []
     # Only the single-end classes are drawn: tss_only at the TSS, tes_only at the TES.
     # (tss_tes_both genes are left out of the profile so each panel shows one clean group;
@@ -571,13 +571,13 @@ if __name__ == "__main__":
             if col == 0:
                 ax.set_ylabel("R-loop signal, log2(fold over genome background)")
             if r == 1:
-                ax.set_xlabel(f"Distance from {anchor} (bp, strand-aware, {PROF_BIN} bp bins)")
+                ax.set_xlabel(f"Distance from {anchor}\n(strand-aware, {PROF_BIN} bp bins)")
             if r == 0:
-                ax.legend(fontsize=8, frameon=False, loc="upper right")
+                ax.legend(fontsize=7, frameon=False, loc="best")   # "best" avoids the curve in narrow panels
     # --- Validation: at least one line was drawn
     assert rows, f"no class or control set had >= {MIN_GENES} genes — nothing to plot"
-    fig.suptitle("Gene profiles: TSS-only and TES-only R-loop genes; "
-                 "shaded = 95% CI", fontsize=11)
+    fig.suptitle("Gene profiles: TSS-only and TES-only R-loop genes\n"
+                 "(shaded = 95% CI)", fontsize=11)
     fig.tight_layout()
     for ext in ("png", "svg"):
         fig.savefig(f"{a.out}_profile.{ext}", dpi=300, bbox_inches="tight")
