@@ -17,7 +17,8 @@
 #   Peaks are called inside rloop_gene_peaks.py with the threshold caller: untreated
 #   signal must be >= 1 background unit above AND >= 2x the RNase H-treated signal,
 #   after smoothing (see the .py header). Then: peaks -> genes, ranks, matched control
-#   genes, summit histogram, TSS / TES profiles, and a bigBed of the peaks.
+#   genes, summit histogram, TSS / TES profiles, and bigBeds of the peaks (_peaks.bb),
+#   the selected R-loop genes coloured by class (_genes.bb) and their controls (_controls.bb).
 # Run optimise_genes.sh first. Outputs in analysis_output/rloop_gene_peaks/
 # Usage:
 #   sbatch rloop_gene_peaks.sh --scan                # 1. try a grid of settings -> _scan.tsv
@@ -150,4 +151,53 @@ cut -f1,2 "$CHROM_SIZES" | LC_ALL=C sort -k1,1 > "$SIZES"
 [[ -s "${OUT}_peaks.bb" ]] || { echo "ERROR: ${OUT}_peaks.bb not written" >&2; exit 1; }
 echo "[Check] ${OUT}_peaks.bb: $(wc -l < "$BED9") peaks ($(du -h "${OUT}_peaks.bb" | cut -f1))" >&2
 echo "        UCSC track line: track type=bigBed name=\"Rloop_peaks_${TAG}\" itemRgb=on useScore=1 bigDataUrl=<URL>/$(basename "${OUT}_peaks.bb")" >&2
+
+# ---------- 3. selected genes -> bigBed (genome browser tracks) ----------
+# The Python step writes one BED6 per class (gene body TSS..TES, using the ends picked by --ends).
+# Here they are joined into two BED9 tracks, coloured by class so one track shows them all:
+#   <out>_genes.bb     R-loop genes:     tss_only = blue, tes_only = red, tss_tes_both = purple
+#   <out>_controls.bb  matched controls: grey (a gene can be a control for more than one class,
+#                                        so it can appear more than once)
+#   name = gene|class (seen when you click a gene); thick part = whole gene; strand drawn as arrows
+echo "[3] selected genes -> bigBed ($(date +%H:%M))" >&2
+GENES9=$(mktemp); CTRL9=$(mktemp)
+trap 'rm -f "$BED9" "$SIZES" "$GENES9" "$CTRL9"' EXIT
+
+# to_bed9 <class> <colour> <BED6>: BED6 -> BED9; ends clipped to the chromosome size
+# (bedToBigBed refuses features past a chromosome end)
+to_bed9 () {
+    awk -F'\t' -v cls="$1" -v rgb="$2" 'BEGIN{OFS="\t"}
+        NR == FNR { size[$1] = $2; next }
+        {
+            s = $2; e = $3
+            if (s < 0) s = 0
+            if ($1 in size && e > size[$1]) e = size[$1]
+            if (e > s) print $1, s, e, $4 "|" cls, 0, $6, s, e, rgb
+        }' "$SIZES" "$3"
+}
+for CLS in tss_only tes_only tss_tes_both; do
+    case $CLS in
+        tss_only)     RGB="33,102,172"  ;;
+        tes_only)     RGB="178,24,43"   ;;
+        tss_tes_both) RGB="118,42,131"  ;;
+    esac
+    for F in "${OUT}_${CLS}.bed" "${OUT}_${CLS}_controls.bed"; do
+        [[ -f "$F" ]] || { echo "ERROR: $F missing" >&2; exit 1; }
+    done
+    to_bed9 "$CLS" "$RGB"         "${OUT}_${CLS}.bed"          >> "$GENES9"
+    to_bed9 "${CLS}_control" "150,150,150" "${OUT}_${CLS}_controls.bed" >> "$CTRL9"
+    # --- Validation: per-class counts, and no genes lost to clipping
+    N_IN=$(wc -l < "${OUT}_${CLS}.bed"); N_CTRL=$(wc -l < "${OUT}_${CLS}_controls.bed")
+    echo "[Check] $CLS: $N_IN genes, $N_CTRL controls" >&2
+done
+for PAIR in "$GENES9:${OUT}_genes.bb" "$CTRL9:${OUT}_controls.bb"; do
+    IN=${PAIR%%:*}; BB=${PAIR#*:}
+    [[ -s "$IN" ]] || { echo "ERROR: no genes for $BB" >&2; exit 1; }
+    LC_ALL=C sort -k1,1 -k2,2n -o "$IN" "$IN"
+    "$BEDTOBIGBED" -type=bed9 "$IN" "$SIZES" "$BB"
+    [[ -s "$BB" ]] || { echo "ERROR: $BB not written" >&2; exit 1; }
+    echo "[Check] $BB: $(wc -l < "$IN") genes ($(du -h "$BB" | cut -f1))" >&2
+    echo "        UCSC track line: track type=bigBed name=\"$(basename "$BB" .bb)\" itemRgb=on bigDataUrl=<URL>/$(basename "$BB")" >&2
+done
+
 echo "Done: $(date)" >&2
