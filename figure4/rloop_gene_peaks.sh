@@ -24,6 +24,7 @@
 #   sbatch rloop_gene_peaks.sh --narrow              # narrow peaks (with MACS3 summits)
 #   sbatch rloop_gene_peaks.sh --q 0.01              # stricter q-value cut-off
 #   sbatch rloop_gene_peaks.sh --extsize 1000        # single-end only: fragment length (bp)
+#   sbatch rloop_gene_peaks.sh --ends annot          # annotated gene ends (default: opt = GRO-seq-optimised)
 #   sbatch rloop_gene_peaks.sh --keep-dup all        # keep reads with identical starts
 #   sbatch rloop_gene_peaks.sh --broad-cutoff 0.1    # broad mode: looser cut-off for extending
 # For DRIP (restriction fragments, kb-long, many reads starting at the same cut site),
@@ -55,6 +56,7 @@ QVAL=0.05                                    # MACS3 q-value cut-off
 EXTSIZE=250                                  # single-end: reads extended to this length (bp)
 KEEPDUP=1                                    # 1 = one read per start position; all = keep all
 BCUT=""                                      # broad-cutoff; empty = same as --q
+ENDS=opt                                     # gene ends: opt (GRO-seq-optimised) or annot
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --promoter) PROMOTER="${2:?--promoter needs up,down in bp}"; shift 2 ;;
@@ -64,12 +66,14 @@ while [[ $# -gt 0 ]]; do
         --extsize)  EXTSIZE="${2:?--extsize needs bp, e.g. 250}"; shift 2 ;;
         --keep-dup) KEEPDUP="${2:?--keep-dup needs 1 or all}"; shift 2 ;;
         --broad-cutoff) BCUT="${2:?--broad-cutoff needs a value, e.g. 0.1}"; shift 2 ;;
+        --ends)     ENDS="${2:?--ends needs opt or annot}"; shift 2 ;;
         *) echo "ERROR: unknown option '$1' (use --promoter, --terminal, --narrow, --q, --extsize, --keep-dup, --broad-cutoff)" >&2; exit 1 ;;
     esac
 done
 [[ "$QVAL" =~ ^0?\.[0-9]+$ ]] || { echo "ERROR: --q must be a number below 1, e.g. 0.05 (got '$QVAL')" >&2; exit 1; }
 [[ "$EXTSIZE" =~ ^[0-9]+$ ]] || { echo "ERROR: --extsize must be a whole number of bp" >&2; exit 1; }
 [[ "$KEEPDUP" == 1 || "$KEEPDUP" == all ]] || { echo "ERROR: --keep-dup must be 1 or all" >&2; exit 1; }
+[[ "$ENDS" == opt || "$ENDS" == annot ]] || { echo "ERROR: --ends must be opt or annot" >&2; exit 1; }
 BCUT=${BCUT:-$QVAL}
 [[ "$BCUT" =~ ^0?\.[0-9]+$ ]] || { echo "ERROR: --broad-cutoff must be a number below 1" >&2; exit 1; }
 for R in "$PROMOTER" "$TERMINAL"; do
@@ -127,9 +131,9 @@ grep -E "fragment size|tag size|total tags" "$MACSDIR.log" | head -6 >&2 || true
 
 # ---------- 2. genes, ranks, controls, figures ----------
 echo "[2] rloop_gene_peaks.py ($(date +%H:%M))" >&2
-OUT=${OUT}_${TAG}                             # outputs tagged by all MACS3 settings
+OUT=${OUT}_${TAG}_${ENDS}                     # outputs tagged by MACS3 settings + gene ends
 "$PYTHON" "$SCRIPT" --untreated "$UNTREATED" --treated "$TREATED" --mask "$MASK" --genes "$GENES" \
-    --peaks "$PEAKS" --out "$OUT" --promoter="$PROMOTER" --terminal="$TERMINAL"
+    --peaks "$PEAKS" --out "$OUT" --promoter="$PROMOTER" --terminal="$TERMINAL" --ends "$ENDS"
 
 # --- Validation: outputs exist
 for F in "${OUT}_peaks.bed" "${OUT}_genes_all.tsv" "${OUT}_tss_only.bed" "${OUT}_tss_only_controls.bed" "${OUT}_summits.png"; do

@@ -15,7 +15,9 @@ difference between them is not just a difference in transcription or gene length
 
 Steps
 -----
-[1] genes     optimised genes (optimise_genes.py .tsv); GRO-seq groups made exactly as in
+[1] genes     optimised genes (optimise_genes.py .tsv). --ends picks which gene ends every
+              later step uses: 'opt' (default) = GRO-seq-optimised TSS/TES (TSS, TES columns),
+              'annot' = annotated ends (TSS_annot, TES_annot). GRO-seq groups made exactly as in
               plot_all_genes_expression.py: silent = < 10 reads, Q1-Q4 = quartiles of
               reads per annotated kb among the rest.
 [2] signal    read midpoints in 10 bp bins (MAPQ >= 10, no duplicates), masked bins removed,
@@ -263,6 +265,8 @@ if __name__ == "__main__":
     ap.add_argument("--mask", required=True, help="RNase H artefact BED")
     ap.add_argument("--genes", required=True, help="optimise_genes.py <out>.tsv")
     ap.add_argument("--peaks", required=True, help="MACS3 _peaks.narrowPeak or _peaks.broadPeak")
+    ap.add_argument("--ends", choices=["opt", "annot"], default="opt",
+                    help="gene ends: opt = GRO-seq-optimised (default), annot = annotated")
     ap.add_argument("--out", required=True, help="output prefix")
     ap.add_argument("--promoter", default="-1000,2000",
                     help="promoter region around the TSS, 'up,down' in bp (default -1000,2000)")
@@ -278,6 +282,16 @@ if __name__ == "__main__":
     need = {"chrom", "gene", "strand", "TSS", "TES", "TSS_annot", "TES_annot", "gro_reads"}
     assert need <= set(g.columns), f"missing columns {need - set(g.columns)} — run optimise_genes.py"
     g = g[g.chrom.isin(CHROMS)].reset_index(drop=True)
+    # gene ends used from here on (regions, lengths, profiles, BEDs)
+    if a.ends == "annot":
+        g["TSS_opt"], g["TES_opt"] = g.TSS, g.TES          # keep the optimised ends for reference
+        g["TSS"], g["TES"] = g.TSS_annot, g.TES_annot
+    print(f"[1] gene ends: {'annotated (TSS_annot / TES_annot)' if a.ends == 'annot' else 'GRO-seq-optimised (TSS / TES)'}"
+          f" | genes whose optimised ends differ from the annotation: "
+          f"{int(((g.get('TSS_opt', g.TSS) != g.TSS_annot) | (g.get('TES_opt', g.TES) != g.TES_annot)).sum()):,d}")
+    # --- Validation: TES lies 3' of TSS for every gene with the chosen ends
+    bad = ((g.strand == "+") & (g.TES <= g.TSS)) | ((g.strand == "-") & (g.TES >= g.TSS))
+    assert not bad.any(), f"{int(bad.sum())} genes have TES not 3' of TSS with --ends {a.ends}"
     g["gro_per_kb"] = g.gro_reads / ((g.TES_annot - g.TSS_annot).abs() / 1000)
     expressed = g.gro_reads >= MIN_READS
     g["group"] = "silent"
