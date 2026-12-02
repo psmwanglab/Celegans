@@ -576,7 +576,7 @@ if __name__ == "__main__":
                 ax.legend(fontsize=8, frameon=False, loc="upper right")
     # --- Validation: at least one line was drawn
     assert rows, f"no class or control set had >= {MIN_GENES} genes — nothing to plot"
-    fig.suptitle("Gene profiles: R-loop genes (solid) (controls not drawn); "
+    fig.suptitle("Gene profiles: TSS-only and TES-only R-loop genes; "
                  "shaded = 95% CI", fontsize=11)
     fig.tight_layout()
     for ext in ("png", "svg"):
