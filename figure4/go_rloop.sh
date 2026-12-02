@@ -1,12 +1,23 @@
 #!/bin/bash
+#SBATCH -A ACF-UTK0146
+#SBATCH -p condo-jwang166
+#SBATCH -q condo
+#SBATCH -J go_rloop
+#SBATCH -e /nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans/Error/go_rloop_%j.error
+#SBATCH -o /nfs/home/pmaharj1/UTK0146/Prabal/Projects/Dripseq/C.elegans/Error/go_rloop_%j.out
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --mem=4G
+#SBATCH --time=00:30:00
+# Resources: a few web requests + a small table and plot (< 1 GB, ~1-2 min); 4G / 30 min is ample.
 # =============================================================================
 # go_rloop.sh — GO / KEGG enrichment of R-loop genes (g:Profiler web service)
-#   Needs INTERNET, which compute nodes usually lack: run on the LOGIN node with bash
-#   (not sbatch). It is light: a few web requests, < 1 GB, ~1-2 min.
+#   Needs INTERNET (g:Profiler web service). If the job stops with "cannot reach g:Profiler",
+#   the compute node has no internet: run the same command with bash on the login node.
 # Usage:
-#   bash go_rloop.sh                                # all genes as background (default)
-#   bash go_rloop.sh --background expressed         # expressed genes (GRO-seq >= 10 reads)
-#   bash go_rloop.sh --genes <other>_genes_all.tsv
+#   sbatch go_rloop.sh                                # all genes as background (default)
+#   sbatch go_rloop.sh --background expressed         # expressed genes (GRO-seq >= 10 reads)
+#   sbatch go_rloop.sh --genes <other>_genes_all.tsv
 # Python: conda env "project" (set in PYTHON below; no need to activate it)
 # Outputs: analysis_output/rloop_gene_peaks/GO/<run name>_GO_<background>_*.tsv / _dotplot.png/.svg
 # =============================================================================
@@ -33,7 +44,7 @@ done
 "$PYTHON" -c "import gprofiler" 2>/dev/null || {
     echo "ERROR: gprofiler-official not in $PYTHON's env. Run: $PYTHON -m pip install gprofiler-official" >&2; exit 1; }
 curl -s --max-time 10 -o /dev/null https://biit.cs.ut.ee/gprofiler/ || {
-    echo "ERROR: cannot reach g:Profiler — run this on the login node (compute nodes have no internet)" >&2; exit 1; }
+    echo "ERROR: cannot reach g:Profiler — this node has no internet; run: bash go_rloop.sh on the login node" >&2; exit 1; }
 echo "[$(date +%H:%M:%S)] $($PYTHON --version 2>&1) | gprofiler-official $($PYTHON -c 'import importlib.metadata as m; print(m.version("gprofiler-official"))')" >&2
 
 mkdir -p "$OUTDIR"
