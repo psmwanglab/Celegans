@@ -21,8 +21,12 @@ What it does:
        Tajima's D: not additive (it is a ratio), stored as is, for the browser only;
          windows without a value (too few SNPs) are left out.
 
+  4. --window (default 1000 = their 1 kb windows): larger windows (whole kb, e.g. 15000)
+     are made by ADDING the 1 kb window totals of theta and pi inside each larger window
+     (window = position // size). Tajima's D cannot be added, so it stays at 1 kb.
+
 Inputs  : --rda    Ce_Genome-wide_Neutrality_stats.Rda (or a .tsv with the same columns)
-Outputs : <out>_theta_1kb.bedgraph, <out>_pi_1kb.bedgraph, <out>_tajimaD_1kb.bedgraph
+Outputs : <out>_theta_<W>kb.bedgraph, <out>_pi_<W>kb.bedgraph, <out>_tajimaD_1kb.bedgraph
 Deps    : python3, pandas, numpy, pyreadr (only for .Rda)
 Example : python lee2021_diversity.py --rda Ce_Genome-wide_Neutrality_stats.Rda --out OUT/Lee2021
 """
@@ -51,7 +55,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--rda", required=True, help="Ce_Genome-wide_Neutrality_stats.Rda (or .tsv)")
     ap.add_argument("--out", required=True, help="output prefix")
+    ap.add_argument("--window", type=int, default=1000,
+                    help="window size in bp, whole kb (default 1000 = their windows; e.g. 15000)")
     a = ap.parse_args()
+    assert a.window >= 1000 and a.window % 1000 == 0, "--window must be whole kb (1000, 15000, ...)"
+    wtag = f"{a.window // 1000}kb"
 
     # [1] read
     d = read_table(a.rda)
@@ -79,17 +87,33 @@ def main():
     for stat, (tag, total) in STATS.items():
         s = d[d.statistic == stat].dropna(subset=["value"]).sort_values(["chrom", "start"])
         n_missing = int((d.statistic == stat).sum() - len(s))
-        val = s.value * (s.end - s.start) if total else s.value
         # --- Validation: ranges (diversity per bp is 0-1; Tajima's D roughly -3..+6)
         if total:
             assert s.value.between(0, 1).all(), f"{stat} per bp outside 0-1"
+        val = s.value * (s.end - s.start) if total else s.value
+        if total and a.window > 1000:
+            # add the 1 kb totals inside each larger window; each 1 kb window lies wholly in one
+            # larger window because both start at multiples of 1 kb
+            s = s.assign(v=val, w=s.start // a.window)
+            n1 = len(s)
+            s = s.groupby(["chrom", "w"], as_index=False).agg(start=("start", "min"), end=("end", "max"),
+                                                              v=("v", "sum"), n=("v", "size"))
+            s["start"] = s.w * a.window                     # window edges at multiples of --window
+            s["end"] = np.minimum(s.end, s.start + a.window)
+            val = s.v
+            # --- Validation: total unchanged; how many windows are not fully covered
+            assert np.isclose(val.sum(), (d[d.statistic == stat].dropna(subset=["value"]).eval(
+                "value * (end - start)")).sum()), "total changed when merging windows"
+            print(f"    merged {n1:,d} x 1 kb -> {len(s):,d} x {wtag} windows "
+                  f"({int((s.n < a.window // 1000).sum())} with fewer than {a.window // 1000} kb of data)")
         print(f"[3] {stat}: {len(s):,d} windows (no value: {n_missing:,d}) | per-window value "
               f"median {val.median():.3g}, max {val.max():.3g}"
-              + (" (= per kb for 1 kb windows)" if total else ""))
-        path = f"{a.out}_{tag}_1kb.bedgraph"
+              + (f" (per {wtag} window)" if total else ""))
+        size = wtag if total else "1kb"
+        path = f"{a.out}_{tag}_{size}.bedgraph"
         with open(path, "w") as fh:
             fh.write(f'track type=bedGraph name="Lee2021_{tag}" description="Lee et al. 2021, '
-                     f'{stat}, 1 kb windows{", per kb" if total else ""}"\n')
+                     f'{stat}, {size} windows{", per window" if total else ""}"\n')
             pd.DataFrame({"c": s.chrom, "s": s.start, "e": s.end, "v": val.round(6)}).to_csv(
                 fh, sep="\t", header=False, index=False)
         print(f"    wrote {path}")
